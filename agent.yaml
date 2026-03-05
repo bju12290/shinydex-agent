@@ -1,0 +1,80 @@
+# Example ShinyDex config
+#
+# Usage:
+# 1. Start mGBA-http and load scripts/mgba/soft_reset_starter_worker.lua in mGBA.
+# 2. Run `shinydex probe --verify-lua-worker` to verify both HTTP and Lua connectivity.
+# 3. Run `shinydex run --attempt-limit 5` for a short validation pass.
+# 4. Tune timings in `method.actions` against Lua behavior only.
+#
+# Notes:
+# - Attempt execution is Lua-only. Python does not maintain a parallel attempt executor.
+# - The built-in FireRed menu sequence is injected only when a `soft_reset` action is encountered
+#   and `soft_reset_includes_menu_sequence` is true.
+# - Effective per-attempt order is:
+#   `soft_reset` expansion -> remaining configured actions -> auto-advance taps until party data exists.
+# - `wait_until` can replace brittle fixed waits when a Lua checkpoint exists.
+#   Current checkpoint support:
+#   - `party_slot_ready`
+#   - `firered_soft_reset_copyright_ready`
+#   - `firered_title_input_ready`
+#   - `firered_main_menu_input_ready`
+#   - `firered_overworld_ready`
+#   - `callback2:0x????????`
+#   - `task_active:0x????????`
+# - With `method.debug_logging: true`, the Lua worker logs callback/task pointer transitions
+#   so raw callback/task checkpoints can be discovered from a clean run.
+# - The worker now auto-discovers `gMain` and `gTasks` roots at runtime for supported games.
+
+version: 1
+project:
+  game_id: pokemon_firered_us
+  display_name: Pokemon FireRed (US)
+  generation: 3
+
+emulator:
+  adapter: mgba_http
+  base_url: http://127.0.0.1:5000
+  rom_path: null
+  state_path: null
+  lua_worker_host: 127.0.0.1
+  lua_worker_port: 8765
+  lua_worker_timeout_seconds: 30.0
+
+method:
+  kind: soft_reset_starter
+  execution_backend: lua_socket
+  soft_reset_includes_menu_sequence: true
+  state_path: null
+  party_slot: 1
+  target_label: Bulbasaur
+  actions:
+  - kind: soft_reset
+    repeat: 1
+  # Example:
+  # - kind: wait_until
+  #   checkpoint: party_slot_ready
+  #   duration_frames: 600
+  # - kind: wait_until
+  #   checkpoint: firered_main_menu_input_ready
+  #   duration_frames: 360
+  # - kind: wait_until
+  #   checkpoint: callback2:0x08000000
+  #   duration_frames: 240
+  jitter_frames_min: 0
+  jitter_frames_max: 30
+  auto_advance_until_party: false
+  party_ready_tap_interval_frames: 8
+  party_ready_timeout_frames: 600
+  capture_first_attempt: true
+  capture_shiny_screenshot: true
+  debug_logging: true
+
+storage:
+  root: runs
+  db: runs\runs.db
+
+policy:
+  stop_on_shiny: true
+  attempt_limit: 100
+  runtime_limit_hours: null
+  attempt_failure_recovery_limit: 1

@@ -1,0 +1,372 @@
+from __future__ import annotations
+
+import json
+import logging
+import platform
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+import typer
+
+from shinydex_agent.config.defaults import build_default_config, render_default_config_yaml
+from shinydex_agent.config.load import load_config
+from shinydex_agent.core.orchestrator import Orchestrator
+from shinydex_agent.core.reporting import write_probe_report
+from shinydex_agent.core.run_context import RunContext
+from shinydex_agent.core.timeline import TimelineEvent, append_timeline_event
+from shinydex_agent.emulator.errors import EmulatorError
+from shinydex_agent.emulator.mgba_http import MgbaHttpAdapter
+from shinydex_agent.methods.soft_reset_starter_lua import SoftResetStarterLuaClient
+from shinydex_agent.storage.db import get_stats, list_runs
+from shinydex_agent.utils.time import utc_now
+
+app = typer.Typer(help="CLI entrypoint for local shiny hunting automation.")
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEV_RESTART_SCRIPT = REPO_ROOT / "scripts" / "dev" / "restart-mgba-dev.ps1"
+
+
+def _write_probe_artifacts(
+    *,
+    run_context: Optional[RunContext],
+    summary: dict,
+    screenshot_path: Optional[Path],
+) -> None:
+    if run_context is None:
+        return
+    append_timeline_event(
+        run_context.timeline_path,
+        TimelineEvent(
+            event="probe_completed",
+            timestamp=utc_now(),
+            details={
+                "summary_path": str(run_context.summary_path),
+                "report_path": str(run_context.report_path),
+                "screenshot_path": str(screenshot_path) if screenshot_path else None,
+            },
+        ),
+    )
+    write_probe_report(run_context, summary)
+
+
+@app.command()
+def init(
+    output: Path = typer.Option(Path("agent.yaml"), help="Where to write the starter config."),
+    force: bool = typer.Option(False, "--force", help="Overwrite an existing config file."),
+) -> None:
+    """Write a starter agent config."""
+
+    if output.exists() and not force:
+        raise typer.BadParameter(f"{output} already exists. Pass --force to overwrite it.")
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(render_default_config_yaml(build_default_config()), encoding="utf-8")
+    typer.echo(f"Wrote starter config to {output}")
+
+
+@app.command("dev-restart")
+def dev_restart() -> None:
+    """Restart the local mGBA dev stack and open the Scripting window."""
+
+    if platform.system() != "Windows":
+        typer.echo("shinydex dev-restart is only supported on Windows.", err=True)
+        raise typer.Exit(code=1)
+
+    if not DEV_RESTART_SCRIPT.exists():
+        typer.echo(f"Dev restart script was not found: {DEV_RESTART_SCRIPT}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        result = subprocess.run(
+            [
+                "powershell",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(DEV_RESTART_SCRIPT),
+            ],
+            cwd=REPO_ROOT,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        typer.echo(f"Failed to launch PowerShell for dev restart: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if result.returncode != 0:
+        raise typer.Exit(code=result.returncode)
+
+
+@app.command()
+def probe(
+    base_url: str = typer.Option("http://127.0.0.1:5000", help="Base URL for the mGBA-http server."),
+    workspace: Optional[Path] = typer.Option(
+        Path("runs"),
+        help="Root folder for generated probe artifacts.",
+    ),
+    rom_path: Optional[Path] = typer.Option(None, help="Optional ROM path to load before probing."),
+    state_path: Optional[Path] = typer.Option(None, help="Optional savestate path to load before probing."),
+    button: Optional[str] = typer.Option(None, help="Optional button to tap during the probe."),
+    hold_frames: int = typer.Option(15, min=1, help="Button hold duration in frames."),
+    capture_screenshot: bool = typer.Option(True, help="Capture a screenshot into the run workspace."),
+    verify_lua_worker: bool = typer.Option(
+        False,
+        help="Also verify that the Lua worker socket is reachable and responds to PING.",
+    ),
+    lua_worker_host: str = typer.Option("127.0.0.1", help="Lua worker host to verify."),
+    lua_worker_port: int = typer.Option(8765, min=1, max=65535, help="Lua worker port to verify."),
+    lua_worker_timeout_seconds: float = typer.Option(5.0, min=0.1, help="Lua worker probe timeout in seconds."),
+    json_output: bool = typer.Option(False, "--json", help="Print the probe summary as JSON."),
+) -> None:
+    """Probe a running mGBA-http instance and optionally produce a run artifact bundle."""
+
+    adapter = MgbaHttpAdapter(base_url=base_url)
+    run_context = RunContext.create(workspace) if workspace else None
+    lua_worker_probe: Optional[dict[str, object]] = None
+
+    screenshot_path: Optional[Path] = None
+    try:
+        if run_context is not None:
+            append_timeline_event(
+                run_context.timeline_path,
+                TimelineEvent(
+                    event="probe_started",
+                    timestamp=utc_now(),
+                    details={"base_url": base_url},
+                ),
+            )
+
+        if rom_path is not None:
+            adapter.load_rom(rom_path)
+        if state_path is not None:
+            adapter.load_state(state_path)
+        if button is not None:
+            adapter.hold_button(button, hold_frames)
+
+        probe_result = adapter.probe()
+        if verify_lua_worker:
+            lua_client = SoftResetStarterLuaClient(
+                host=lua_worker_host,
+                port=lua_worker_port,
+                timeout_seconds=lua_worker_timeout_seconds,
+            )
+            try:
+                lua_client.ping()
+            finally:
+                lua_client.close()
+            lua_worker_probe = {
+                "host": lua_worker_host,
+                "port": lua_worker_port,
+                "status": "ok",
+            }
+
+        if capture_screenshot and run_context is not None:
+            screenshot_path = run_context.frames_dir / "probe.png"
+            adapter.capture_screenshot(screenshot_path)
+
+        summary = {
+            "run_id": run_context.run_id if run_context else None,
+            "timestamp": utc_now().isoformat(),
+            "probe": probe_result.model_dump(mode="json"),
+            "rom_path": str(rom_path) if rom_path else None,
+            "state_path": str(state_path) if state_path else None,
+            "button": button,
+            "hold_frames": hold_frames if button else None,
+            "screenshot_path": str(screenshot_path) if screenshot_path else None,
+            "lua_worker_probe": lua_worker_probe,
+        }
+    except EmulatorError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1)
+    finally:
+        adapter.close()
+
+    _write_probe_artifacts(
+        run_context=run_context,
+        summary=summary,
+        screenshot_path=screenshot_path,
+    )
+
+    if json_output:
+        typer.echo(json.dumps(summary, indent=2))
+        return
+
+    typer.echo(f"Connected to {probe_result.base_url}")
+    typer.echo(f"Platform: {probe_result.platform or 'unknown'}")
+    typer.echo(f"Game title: {probe_result.game_title or 'unavailable'}")
+    typer.echo(f"Current frame: {probe_result.current_frame if probe_result.current_frame is not None else 'unavailable'}")
+    if lua_worker_probe is not None:
+        typer.echo(f"Lua worker: {lua_worker_probe['host']}:{lua_worker_probe['port']} OK")
+    if run_context is not None:
+        typer.echo(f"Artifacts: {run_context.run_dir}")
+
+
+@app.command()
+def run(
+    config_path: Path = typer.Option(Path("agent.yaml"), help="Path to the agent config."),
+    attempt_limit: Optional[int] = typer.Option(
+        None,
+        min=1,
+        help="Override policy.attempt_limit for this run.",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Print the run summary as JSON."),
+) -> None:
+    """Run one configured hunt."""
+
+    try:
+        config = load_config(config_path)
+        if attempt_limit is not None:
+            config.policy.attempt_limit = attempt_limit
+        if config.method.debug_logging:
+            logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+        result = Orchestrator(config=config).run()
+    except KeyboardInterrupt:
+        raise typer.Exit(code=130)
+    except (EmulatorError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1)
+
+    summary = result["summary"]
+    run_context = result["run_context"]
+    if json_output:
+        typer.echo(json.dumps(summary, indent=2))
+        return
+
+    typer.echo(f"Configured attempts: {summary['attempt_limit']}")
+    if summary["runtime_limit_hours"] is not None:
+        typer.echo(f"Runtime limit hours: {summary['runtime_limit_hours']}")
+    typer.echo(f"Run ID: {summary['run_id']}")
+    typer.echo(f"Status: {summary['status']}")
+    typer.echo(f"Method: {summary['method_kind']}")
+    typer.echo(f"Attempts total: {summary['attempts_total']}")
+    typer.echo(f"Attempts succeeded: {summary['attempts_succeeded_total']}")
+    typer.echo(f"Attempts failed: {summary['failed_attempts_total']}")
+    typer.echo(f"Attempt failure rate: {summary['attempt_failure_rate']}")
+    typer.echo(f"Recoveries: {summary['recoveries_total']}")
+    typer.echo(f"Shiny found: {summary['shiny_found']}")
+    typer.echo(f"Artifacts: {run_context.run_dir}")
+    if summary["status"] == "stopped":
+        raise typer.Exit(code=130)
+
+
+@app.command()
+def list(
+    db_path: Path = typer.Option(Path("runs/runs.db"), help="Path to the run database."),
+    limit: int = typer.Option(20, min=1, help="Maximum number of runs to show."),
+    json_output: bool = typer.Option(False, "--json", help="Print runs as JSON."),
+) -> None:
+    """List recent stored runs."""
+
+    runs = list_runs(db_path, limit=limit)
+    if json_output:
+        typer.echo(
+            json.dumps(
+                [
+                    {
+                        "run_id": run.run_id,
+                        "status": run.status,
+                        "started_at": run.started_at,
+                        "finished_at": run.finished_at,
+                        "game_id": run.game_id,
+                        "method_kind": run.method_kind,
+                        "target_label": run.target_label,
+                        "shiny_found": run.shiny_found,
+                        "attempts_total": run.attempts_total,
+                        "attempts_succeeded_total": run.attempts_total - run.failed_attempts_total,
+                        "failed_attempts_total": run.failed_attempts_total,
+                        "attempt_failure_rate": round(
+                            run.failed_attempts_total / run.attempts_total,
+                            4,
+                        )
+                        if run.attempts_total
+                        else 0.0,
+                        "runtime_seconds": run.runtime_seconds,
+                        "attempt_rate_per_min": run.attempt_rate_per_min,
+                        "distinct_pid_count": run.distinct_pid_count,
+                        "duplicate_pid_count": run.duplicate_pid_count,
+                        "summary_path": str(run.summary_path),
+                        "report_path": str(run.report_path),
+                    }
+                    for run in runs
+                ],
+                indent=2,
+            )
+        )
+        return
+
+    if not runs:
+        typer.echo(f"No runs found in {db_path}")
+        return
+
+    for run in runs:
+        typer.echo(
+            " | ".join(
+                [
+                    run.run_id,
+                    run.status,
+                    run.method_kind,
+                    f"shiny={run.shiny_found}",
+                    f"attempts={run.attempts_total}",
+                    f"successes={run.attempts_total - run.failed_attempts_total}",
+                    f"failures={run.failed_attempts_total}",
+                    f"dup_pids={run.duplicate_pid_count}",
+                    run.started_at,
+                ]
+            )
+        )
+
+
+@app.command()
+def stats(
+    db_path: Path = typer.Option(Path("runs/runs.db"), help="Path to the run database."),
+    run_id: Optional[str] = typer.Option(None, help="Optional run ID for run-specific stats."),
+    json_output: bool = typer.Option(False, "--json", help="Print stats as JSON."),
+) -> None:
+    """Show aggregate run and PID statistics."""
+
+    summary = get_stats(db_path, run_id=run_id)
+    if json_output:
+        typer.echo(json.dumps(summary, indent=2))
+        return
+
+    if summary["runs_total"] == 0:
+        typer.echo(f"No run stats found in {db_path}")
+        return
+
+    if "run" in summary:
+        run = summary["run"]
+        typer.echo(f"Run ID: {run['run_id']}")
+        typer.echo(f"Status: {run['status']}")
+        typer.echo(f"Method: {run['method_kind']}")
+        typer.echo(f"Shiny found: {run['shiny_found']}")
+        typer.echo(f"Attempts total: {run['attempts_total']}")
+        typer.echo(f"Attempts succeeded: {run['attempts_succeeded_total']}")
+        typer.echo(f"Attempts failed: {run['failed_attempts_total']}")
+        typer.echo(f"Attempt failure rate: {run['attempt_failure_rate']}")
+        typer.echo(f"Duplicate PIDs: {run['duplicate_pid_count']}")
+        typer.echo(f"Distinct PIDs: {run['distinct_pid_count']}")
+        typer.echo(f"Summary: {run['summary_path']}")
+        typer.echo(f"Report: {run['report_path']}")
+        typer.echo(f"Jitter range: {summary['jitter_frames_min']}-{summary['jitter_frames_max']}")
+        typer.echo(f"Jitter avg: {summary['jitter_frames_avg']}")
+        return
+
+    typer.echo(f"Runs total: {summary['runs_total']}")
+    typer.echo(f"Attempts total: {summary['attempts_total']}")
+    typer.echo(f"Attempts succeeded total: {summary['attempts_succeeded_total']}")
+    typer.echo(f"Attempts failed total: {summary['failed_attempts_total']}")
+    typer.echo(f"Attempt failure rate: {summary['attempt_failure_rate']}")
+    typer.echo(f"Shinies found: {summary['shinies_found']}")
+    typer.echo(f"Distinct PIDs: {summary['distinct_pid_count']}")
+    typer.echo(f"Duplicate PIDs: {summary['duplicate_pid_count']}")
+    typer.echo(f"Jitter min: {summary['jitter_frames_min']}")
+    typer.echo(f"Jitter max: {summary['jitter_frames_max']}")
+    typer.echo(f"Jitter avg: {summary['jitter_frames_avg']}")
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

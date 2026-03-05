@@ -1,0 +1,15 @@
+tools/
+roms/
+states/
+saves/
+runs/
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.gba
+*.gb
+*.gbc
+*.nds
+*.sav
+worktrees

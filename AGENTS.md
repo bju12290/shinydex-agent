@@ -1,0 +1,287 @@
+# AGENTS.md
+
+This file is for LLMs and other automated contributors working in this repo.
+
+## Purpose
+
+ShinyDex Agent is a local automation runner for emulator-driven Pokemon shiny hunting.
+
+Current scope:
+- Gen 3 / mGBA-first
+- Lua-backed `soft_reset_starter` hunting
+- Python orchestration, artifact generation, reporting, and storage
+
+## Tech Stack
+
+- Python 3.10
+- Typer CLI
+- Pydantic v2 config models
+- SQLite for run metadata
+- mGBA + mGBA-http
+- Lua inside mGBA for per-attempt execution
+- PowerShell for Windows dev utilities
+
+Primary package root:
+- [src/shinydex_agent](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent)
+
+Important docs:
+- [README.md](/c:/Users/Brian/Documents/shinydex-agent/README.md)
+- [docs/design.md](/c:/Users/Brian/Documents/shinydex-agent/docs/design.md)
+- [docs/stack.md](/c:/Users/Brian/Documents/shinydex-agent/docs/stack.md)
+- [docs/project-structure.md](/c:/Users/Brian/Documents/shinydex-agent/docs/project-structure.md)
+
+## Architecture Rules
+
+### Lua owns attempt execution
+
+This is the most important repo invariant.
+
+- `soft_reset_starter` attempt execution is Lua-only.
+- Python must not maintain a parallel attempt executor with separate timing semantics.
+- Lua is the single source of truth for per-attempt frame timing and input order.
+- Python is responsible for:
+  - run orchestration
+  - stop conditions
+  - screenshots / artifacts
+  - reporting
+  - persistence
+
+Relevant files:
+- [soft_reset_starter_worker.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/soft_reset_starter_worker.lua)
+- [soft_reset_starter.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/soft_reset_starter.py)
+- [soft_reset_starter_lua.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/soft_reset_starter_lua.py)
+
+Do not reintroduce the removed Python attempt executor.
+
+### mGBA transport model
+
+- Python talks to mGBA-http for emulator orchestration.
+- Python talks to the Lua worker over a separate local socket for attempt execution.
+- The Lua worker protocol is a custom local socket protocol, not HTTP.
+
+### Config-first
+
+- Config is the source of intent.
+- Game/method policy belongs in config models, not scattered constants.
+- If you add a new policy or metric, thread it through:
+  - config models
+  - method runner
+  - orchestrator summary
+  - reporting
+  - CLI output
+  - storage if it must persist across runs
+  - tests
+
+## Current Behavior Invariants
+
+### Attempt and failure semantics
+
+Current run metric semantics are:
+
+- `attempts_total`: total loops attempted, including successes and failures
+- `attempts_succeeded_total`: loops that completed successfully and produced Pokemon data
+- `failed_attempts_total`: loops that failed before producing a successful result
+- `attempt_failure_rate`: `failed_attempts_total / attempts_total`
+
+Do not change these meanings casually. They are used in:
+- `summary.json`
+- `report.md`
+- `shinydex run`
+- `shinydex stats`
+- SQLite run records
+
+### Failure recovery policy
+
+Repeated Lua attempt failures are not allowed to spin forever.
+
+Current policy:
+- Single attempt failures are counted and logged.
+- The runner performs bounded recovery by closing the Lua client and retrying later.
+- Recovery is governed by `policy.attempt_failure_recovery_limit`.
+- If consecutive Lua attempt failures exceed that limit, the run fails.
+- On terminal failure, the runner captures a failure screenshot artifact if possible.
+
+Current related fields:
+- `policy.attempt_failure_recovery_limit`
+- `recoveries_total`
+- `consecutive_failed_attempts_max`
+
+### Runtime limit policy
+
+`policy.runtime_limit_hours` is enforced.
+
+Behavior:
+- The runner checks the limit before starting a new attempt.
+- It is not a hard mid-attempt kill.
+- A run must have at least one stop condition:
+  - `policy.attempt_limit`
+  - or `policy.runtime_limit_hours`
+
+### Shiny stop policy
+
+- `policy.stop_on_shiny` stops the run after a shiny result.
+- Non-shiny successful attempts continue until another stop condition triggers.
+
+## Method Execution Order
+
+For `soft_reset_starter`, config actions are passed to Lua and interpreted there.
+
+Important ordering rule:
+- `soft_reset` expands in place inside Lua
+- for `pokemon_firered_us`, the built-in soft-reset menu sequence is now state-driven via Lua
+  `wait_until` checkpoints, not fixed frame waits
+
+Practical order for an attempt:
+- configured actions in order
+- if a `soft_reset` action appears:
+  - reset
+  - built-in menu sequence if enabled
+  - jitter wait
+- remaining configured actions
+- auto-advance until party data is ready, if enabled
+
+Do not document or implement this as a separate Python-side sequence.
+
+## Naming Conventions
+
+### Python
+
+- Use `snake_case` for variables, functions, config fields, and summary keys.
+- Keep dataclass / Pydantic model names in `PascalCase`.
+- Favor explicit, domain-specific names over generic names.
+
+Examples already in use:
+- `attempt_failure_recovery_limit`
+- `attempts_succeeded_total`
+- `runtime_limit_hours`
+- `lua_worker_timeout_seconds`
+
+### Config and IDs
+
+- `game_id` values are lowercase strings like `pokemon_firered_us`.
+- Method kinds are lowercase strings like `soft_reset_starter`.
+- Config keys should stay stable once introduced; avoid renaming lightly because they appear in persisted snapshots and user configs.
+
+### Artifacts
+
+- Run artifacts live under `runs/<run_id>/`
+- Screenshots go under `frames/`
+- Standard machine-readable summary is `summary.json`
+- Standard human-readable report is `report.md`
+
+## Storage and Migration Notes
+
+SQLite schema lives in:
+- [db.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/storage/db.py)
+
+Important rule:
+- Prefer additive migrations for the local SQLite schema.
+- This repo currently uses lightweight in-code migration via `_ensure_column(...)`.
+- Do not break existing `runs.db` files if an additive migration will do.
+
+When adding persisted run metrics:
+- update `RunRecord`
+- update schema creation
+- update migration helpers if needed
+- update `store_run`, `list_runs`, and `get_stats`
+
+## CLI and UX Notes
+
+Primary CLI entrypoint:
+- [cli.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/cli.py)
+
+Important commands:
+- `shinydex init`
+- `shinydex probe`
+- `shinydex run`
+- `shinydex list`
+- `shinydex stats`
+- `shinydex dev-restart`
+
+### Windows dev helper
+
+For local Windows development:
+- `shinydex dev-restart`
+
+Backed by:
+- [restart-mgba-dev.ps1](/c:/Users/Brian/Documents/shinydex-agent/scripts/dev/restart-mgba-dev.ps1)
+
+Current behavior:
+- force-stops managed mGBA / mGBA-http processes
+- restarts them
+- loads ROM + savestate
+- opens the mGBA Scripting window
+- stops there so the user can load scripts manually
+
+This helper is intentionally Windows-specific and intentionally stops before automating arbitrary method-specific script loads.
+
+## Testing Guidance
+
+Use the repo virtualenv when available:
+
+```powershell
+.venv\Scripts\python.exe -m pytest
+```
+
+Focused test targets commonly used in this repo:
+
+```powershell
+.venv\Scripts\python.exe -m pytest tests\test_soft_reset_starter_runner.py tests\test_storage.py tests\test_reporting.py tests\test_orchestrator.py tests\test_cli.py tests\test_config.py tests\test_soft_reset_starter_lua.py
+```
+
+Important test files:
+- [tests/test_soft_reset_starter_runner.py](/c:/Users/Brian/Documents/shinydex-agent/tests/test_soft_reset_starter_runner.py)
+- [tests/test_soft_reset_starter_lua.py](/c:/Users/Brian/Documents/shinydex-agent/tests/test_soft_reset_starter_lua.py)
+- [tests/test_orchestrator.py](/c:/Users/Brian/Documents/shinydex-agent/tests/test_orchestrator.py)
+- [tests/test_storage.py](/c:/Users/Brian/Documents/shinydex-agent/tests/test_storage.py)
+- [tests/test_reporting.py](/c:/Users/Brian/Documents/shinydex-agent/tests/test_reporting.py)
+- [tests/test_cli.py](/c:/Users/Brian/Documents/shinydex-agent/tests/test_cli.py)
+
+When changing run semantics, always update tests for:
+- summary/report output
+- stats aggregation
+- persisted run records
+- failure/recovery behavior
+
+## Source File Map
+
+High-signal files for most changes:
+
+- CLI:
+  - [cli.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/cli.py)
+- Config:
+  - [models.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/config/models.py)
+  - [defaults.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/config/defaults.py)
+- Run orchestration:
+  - [orchestrator.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/core/orchestrator.py)
+  - [reporting.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/core/reporting.py)
+  - [timeline.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/core/timeline.py)
+- Emulator bridge:
+  - [mgba_http.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/emulator/mgba_http.py)
+  - [errors.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/emulator/errors.py)
+- Method:
+  - [soft_reset_starter.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/soft_reset_starter.py)
+  - [soft_reset_starter_lua.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/soft_reset_starter_lua.py)
+- Lua:
+  - [soft_reset_starter_worker.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/soft_reset_starter_worker.lua)
+  - [mGBASocketServer.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/mGBASocketServer.lua)
+- Storage:
+  - [db.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/storage/db.py)
+  - [models.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/storage/models.py)
+
+## Common Mistakes To Avoid
+
+- Do not add a second attempt executor in Python.
+- Do not let `attempts_total` drift away from “all loops including failures.”
+- Do not add a new run metric in only one layer; thread it through all user-visible surfaces.
+- Do not assume a failed Lua attempt should always stop the run; use bounded recovery semantics.
+- Do not make destructive DB changes when additive migration is enough.
+- Do not treat the Windows dev helper as a production automation surface.
+
+## If You Need To Change Lua Behavior
+
+When modifying Lua worker behavior, check both:
+- Python protocol expectations in [soft_reset_starter_lua.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/soft_reset_starter_lua.py)
+- Worker-side socket lifecycle in [soft_reset_starter_worker.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/soft_reset_starter_worker.lua)
+
+Protocol drift between those two files is a common failure source.

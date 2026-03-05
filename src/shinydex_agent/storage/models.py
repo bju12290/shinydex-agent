@@ -1,0 +1,43 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(slots=True)
+class RunRecord:
+    run_id: str
+    status: str
+    started_at: str
+    finished_at: str
+    game_id: str
+    method_kind: str
+    target_label: str | None
+    shiny_found: bool
+    attempts_total: int
+    failed_attempts_total: int
+    runtime_seconds: float
+    attempt_rate_per_min: float
+    distinct_pid_count: int
+    duplicate_pid_count: int
+    summary_path: Path
+    report_path: Path
+
+
+@dataclass(slots=True)
+class AttemptRecord:
+    run_id: str
+    attempt: int
+    pid: int
+    personality: int
+    ot_id: int
+    shiny_value: int
+    is_shiny: bool
+    species: int
+    level: int
+    hp: int
+    max_hp: int
+    jitter_frames: int
+    started_at: str
+    finished_at: str
+    duration_seconds: float
