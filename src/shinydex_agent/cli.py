@@ -4,6 +4,7 @@ import json
 import logging
 import platform
 import subprocess
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -14,6 +15,7 @@ from shinydex_agent.config.load import load_config
 from shinydex_agent.core.orchestrator import Orchestrator
 from shinydex_agent.core.reporting import write_probe_report
 from shinydex_agent.core.run_context import RunContext
+from shinydex_agent.core.status import read_status
 from shinydex_agent.core.timeline import TimelineEvent, append_timeline_event
 from shinydex_agent.emulator.errors import EmulatorError
 from shinydex_agent.emulator.mgba_http import MgbaHttpAdapter
@@ -48,6 +50,33 @@ def _write_probe_artifacts(
         ),
     )
     write_probe_report(run_context, summary)
+
+
+def _print_status_snapshot(snapshot: dict, *, json_output: bool) -> None:
+    if json_output:
+        typer.echo(json.dumps(snapshot, indent=2))
+        return
+
+    typer.echo(f"Source: {snapshot['source']}")
+    typer.echo(f"Run ID: {snapshot['run_id']}")
+    typer.echo(f"Status: {snapshot['status']}")
+    if snapshot.get("method_kind"):
+        typer.echo(f"Method: {snapshot['method_kind']}")
+    if snapshot.get("game_id"):
+        typer.echo(f"Game ID: {snapshot['game_id']}")
+    typer.echo(f"Attempts total: {snapshot['attempts_total']}")
+    typer.echo(f"Attempts succeeded: {snapshot['attempts_succeeded_total']}")
+    typer.echo(f"Attempts failed: {snapshot['failed_attempts_total']}")
+    typer.echo(f"Attempt failure rate: {snapshot['attempt_failure_rate']}")
+    typer.echo(f"Attempt rate per minute: {snapshot['attempt_rate_per_min']}")
+    if snapshot.get("recoveries_total") is not None:
+        typer.echo(f"Recoveries: {snapshot['recoveries_total']}")
+    typer.echo(f"Runtime seconds: {snapshot['runtime_seconds']}")
+    typer.echo(f"Shiny found: {snapshot['shiny_found']}")
+    typer.echo(f"Last state: {snapshot['last_state']}")
+    typer.echo(f"Artifacts: {snapshot['artifacts_dir']}")
+    typer.echo(f"Summary: {snapshot['summary_path']}")
+    typer.echo(f"Report: {snapshot['report_path']}")
 
 
 @app.command()
@@ -314,6 +343,40 @@ def list(
                 ]
             )
         )
+
+
+@app.command()
+def status(
+    workspace: Path = typer.Option(Path("runs"), help="Path to the runs workspace root."),
+    db_path: Path = typer.Option(Path("runs/runs.db"), help="Path to the run database."),
+    watch: bool = typer.Option(False, "--watch", help="Refresh status output continuously."),
+    interval_seconds: float = typer.Option(
+        2.0,
+        "--interval-seconds",
+        min=0.1,
+        help="Refresh interval in seconds when --watch is enabled.",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Print status as JSON."),
+) -> None:
+    """Show active run status or the latest stored run summary."""
+
+    def print_once() -> None:
+        snapshot = read_status(workspace=workspace, db_path=db_path)
+        if snapshot is None:
+            typer.echo(f"No active run found in {workspace} and no stored runs in {db_path}")
+            return
+        _print_status_snapshot(snapshot, json_output=json_output)
+
+    if not watch:
+        print_once()
+        return
+
+    try:
+        while True:
+            print_once()
+            time.sleep(interval_seconds)
+    except KeyboardInterrupt:
+        raise typer.Exit(code=130)
 
 
 @app.command()

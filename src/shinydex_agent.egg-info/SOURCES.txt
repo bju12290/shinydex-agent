@@ -18,6 +18,7 @@ src/shinydex_agent/core/artifacts.py
 src/shinydex_agent/core/orchestrator.py
 src/shinydex_agent/core/reporting.py
 src/shinydex_agent/core/run_context.py
+src/shinydex_agent/core/status.py
 src/shinydex_agent/core/timeline.py
 src/shinydex_agent/detectors/__init__.py
 src/shinydex_agent/detectors/base.py
@@ -25,8 +26,12 @@ src/shinydex_agent/emulator/__init__.py
 src/shinydex_agent/emulator/base.py
 src/shinydex_agent/emulator/errors.py
 src/shinydex_agent/emulator/mgba_http.py
+src/shinydex_agent/games/__init__.py
+src/shinydex_agent/games/gen3_party.py
 src/shinydex_agent/methods/__init__.py
 src/shinydex_agent/methods/base.py
+src/shinydex_agent/methods/soft_reset_starter.py
+src/shinydex_agent/methods/soft_reset_starter_lua.py
 src/shinydex_agent/storage/__init__.py
 src/shinydex_agent/storage/db.py
 src/shinydex_agent/storage/models.py
@@ -34,5 +39,12 @@ src/shinydex_agent/utils/__init__.py
 src/shinydex_agent/utils/hashing.py
 src/shinydex_agent/utils/retry.py
 src/shinydex_agent/utils/time.py
+tests/test_cli.py
 tests/test_config.py
+tests/test_gen3_party.py
+tests/test_mgba_http.py
+tests/test_orchestrator.py
 tests/test_reporting.py
+tests/test_soft_reset_starter_lua.py
+tests/test_soft_reset_starter_runner.py
+tests/test_storage.py

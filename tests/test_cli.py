@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from typer.testing import CliRunner
 
 from shinydex_agent import cli
+from shinydex_agent.storage.db import store_run
+from shinydex_agent.storage.models import RunRecord
 
 
 runner = CliRunner()
@@ -54,3 +57,143 @@ def test_dev_restart_invokes_powershell(monkeypatch) -> None:
             "check": False,
         }
     ]
+
+
+def test_status_reports_active_run_from_timeline(tmp_path: Path) -> None:
+    workspace = tmp_path / "runs"
+    run_dir = workspace / "20260304T010203Z-abc12345"
+    run_dir.mkdir(parents=True)
+    timeline_path = run_dir / "timeline.json"
+    timeline_path.write_text(
+        json.dumps(
+            [
+                {
+                    "event": "run_started",
+                    "timestamp": "2026-03-04T01:02:03+00:00",
+                    "details": {
+                        "method_kind": "soft_reset_starter",
+                        "game_id": "pokemon_firered_us",
+                    },
+                },
+                {
+                    "event": "attempt_completed",
+                    "timestamp": "2026-03-04T01:02:10+00:00",
+                    "details": {"attempt": 1, "pid": 123, "is_shiny": False, "jitter_frames": 8},
+                },
+                {
+                    "event": "attempt_failed",
+                    "timestamp": "2026-03-04T01:02:14+00:00",
+                    "details": {"attempt": 2, "error_message": "timeout", "jitter_frames": 4},
+                },
+                {
+                    "event": "attempt_recovery",
+                    "timestamp": "2026-03-04T01:02:15+00:00",
+                    "details": {"attempt": 2, "recovery_count": 1, "consecutive_failures": 1},
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(
+        cli.app,
+        ["status", "--workspace", str(workspace), "--db-path", str(tmp_path / "runs.db"), "--json"],
+    )
+
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["source"] == "active_run"
+    assert payload["run_id"] == run_dir.name
+    assert payload["status"] == "running"
+    assert payload["attempts_total"] == 2
+    assert payload["attempts_succeeded_total"] == 1
+    assert payload["failed_attempts_total"] == 1
+    assert payload["recoveries_total"] == 1
+    assert payload["last_state"] == "attempt_recovery:2"
+
+
+def test_status_falls_back_to_latest_stored_run(tmp_path: Path) -> None:
+    db_path = tmp_path / "runs.db"
+    run_dir = tmp_path / "runs" / "run-1"
+    run_dir.mkdir(parents=True)
+    store_run(
+        db_path,
+        RunRecord(
+            run_id="run-1",
+            status="completed",
+            started_at="2026-03-01T00:00:00+00:00",
+            finished_at="2026-03-01T01:00:00+00:00",
+            game_id="pokemon_firered_us",
+            method_kind="soft_reset_starter",
+            target_label="Bulbasaur",
+            shiny_found=False,
+            attempts_total=20,
+            failed_attempts_total=5,
+            runtime_seconds=100.0,
+            attempt_rate_per_min=9.0,
+            distinct_pid_count=12,
+            duplicate_pid_count=3,
+            summary_path=run_dir / "summary.json",
+            report_path=run_dir / "report.md",
+        ),
+    )
+
+    result = runner.invoke(
+        cli.app,
+        ["status", "--workspace", str(tmp_path / "empty-runs"), "--db-path", str(db_path), "--json"],
+    )
+
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["source"] == "latest_run"
+    assert payload["run_id"] == "run-1"
+    assert payload["status"] == "completed"
+    assert payload["attempts_total"] == 20
+    assert payload["attempts_succeeded_total"] == 15
+    assert payload["failed_attempts_total"] == 5
+
+
+def test_status_watch_prints_snapshot_then_exits_on_interrupt(tmp_path: Path, monkeypatch) -> None:
+    workspace = tmp_path / "runs"
+    run_dir = workspace / "20260304T010203Z-abc12345"
+    run_dir.mkdir(parents=True)
+    timeline_path = run_dir / "timeline.json"
+    timeline_path.write_text(
+        json.dumps(
+            [
+                {
+                    "event": "run_started",
+                    "timestamp": "2026-03-04T01:02:03+00:00",
+                    "details": {
+                        "method_kind": "soft_reset_starter",
+                        "game_id": "pokemon_firered_us",
+                    },
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_sleep(_seconds: float) -> None:
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(cli.time, "sleep", fake_sleep)
+    result = runner.invoke(
+        cli.app,
+        [
+            "status",
+            "--watch",
+            "--interval-seconds",
+            "0.1",
+            "--workspace",
+            str(workspace),
+            "--db-path",
+            str(tmp_path / "runs.db"),
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 130
+    payload = json.loads(result.stdout)
+    assert payload["source"] == "active_run"
+    assert payload["status"] == "running"
