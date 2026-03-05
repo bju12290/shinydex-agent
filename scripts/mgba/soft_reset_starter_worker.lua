@@ -500,15 +500,6 @@ local function isCheckpointSatisfied(checkpoint)
 		local partyCount = emu:read8(profile.partyCountAddress)
 		return partyCount >= worker.partySlot
 	end
-	if checkpoint == "firered_soft_reset_copyright_ready" then
-		return matchesRuntimeState(0x080EC9E8, 0x080ECAC4)
-	end
-	if checkpoint == "firered_title_input_ready" then
-		return matchesRuntimeState(0x08078BB0, nil)
-	end
-	if checkpoint == "firered_main_menu_input_ready" then
-		return matchesRuntimeState(0x0800C2E8, nil)
-	end
 	if checkpoint == "firered_overworld_ready" then
 		return matchesRuntimeState(0x080565C8, nil)
 	end

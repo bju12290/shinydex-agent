@@ -15,9 +15,6 @@
 # - `wait_until` can replace brittle fixed waits when a Lua checkpoint exists.
 #   Current checkpoint support:
 #   - `party_slot_ready`
-#   - `firered_soft_reset_copyright_ready`
-#   - `firered_title_input_ready`
-#   - `firered_main_menu_input_ready`
 #   - `firered_overworld_ready`
 #   - `callback2:0x????????`
 #   - `task_active:0x????????`
@@ -54,9 +51,6 @@ method:
   # - kind: wait_until
   #   checkpoint: party_slot_ready
   #   duration_frames: 600
-  # - kind: wait_until
-  #   checkpoint: firered_main_menu_input_ready
-  #   duration_frames: 360
   # - kind: wait_until
   #   checkpoint: callback2:0x08000000
   #   duration_frames: 240
