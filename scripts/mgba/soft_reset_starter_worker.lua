@@ -4,6 +4,9 @@ local clientBuffer = ""
 local worker = nil
 local LOG_PREFIX = "[ShinyDexWorker] "
 local resolvedRuntimeProfiles = {}
+local raiseError = _G.error or function(message)
+	assert(false, message)
+end
 
 local BUTTON_BITS = {
 	A = 1,
@@ -419,7 +422,7 @@ local function expandActions(rawActions, jitterFrames, softResetIncludesMenuSequ
 				if gameId == "pokemon_firered_us" then
 					appendFireRedMenuSequence(actions)
 				else
-					error(
+					raiseError(
 						"soft_reset action with menu sequence is currently implemented only for pokemon_firered_us."
 					)
 				end
@@ -495,7 +498,7 @@ local function isCheckpointSatisfied(checkpoint)
 	if checkpoint == "party_slot_ready" then
 		local profile = PROFILES[worker.gameId]
 		if not profile then
-			error("Unsupported game_id " .. tostring(worker.gameId))
+			raiseError("Unsupported game_id " .. tostring(worker.gameId))
 		end
 		local partyCount = emu:read8(profile.partyCountAddress)
 		return partyCount >= worker.partySlot
@@ -525,8 +528,10 @@ local function isCheckpointSatisfied(checkpoint)
 		end
 		return false
 	end
-	error("Unsupported checkpoint " .. tostring(checkpoint))
+	raiseError("Unsupported checkpoint " .. tostring(checkpoint))
 end
+
+local closeClient
 
 local function beginServer()
 	if server ~= nil then
@@ -549,17 +554,13 @@ local function beginServer()
 		workerLog("acceptClient socket=" .. tostring(accepted))
 		client = accepted
 		clientBuffer = ""
-		server:close()
-		server = nil
 		client:add("received", function()
 			workerLog("socket received callback socket=" .. tostring(client))
 		end)
 		client:add("error", function(errValue)
 			workerLog("socket error callback socket=" .. tostring(client) .. " err=" .. tostring(errValue))
-			if client ~= nil then
-				client:close()
-				client = nil
-				clientBuffer = ""
+			if errValue ~= socket.ERRORS.AGAIN then
+				closeClient()
 			end
 		end)
 	end)
@@ -567,13 +568,19 @@ local function beginServer()
 	workerLog("server ready")
 end
 
-local function closeClient()
+closeClient = function()
+	local hadActiveWorker = worker ~= nil
 	if client ~= nil then
 		workerLog("closeClient socket=" .. tostring(client))
 		client:close()
 	end
 	client = nil
 	clientBuffer = ""
+	if hadActiveWorker then
+		workerLog("closeClient clearing active worker due to client disconnect")
+		worker = nil
+		emu:setKeys(0)
+	end
 end
 
 local function sendResult(fields)
@@ -592,11 +599,11 @@ end
 local function readPartyPokemon(gameId, slot)
 	local profile = PROFILES[gameId]
 	if not profile then
-		error("Unsupported game_id " .. gameId)
+		raiseError("Unsupported game_id " .. gameId)
 	end
 	local partyCount = emu:read8(profile.partyCountAddress)
 	if partyCount < slot then
-		error("Party slot " .. slot .. " is unavailable; current party count is " .. partyCount .. ".")
+		raiseError("Party slot " .. slot .. " is unavailable; current party count is " .. partyCount .. ".")
 	end
 
 	local address = profile.partyAddress + (slot - 1) * PARTY_MON_SIZE
@@ -634,7 +641,7 @@ local function initializeWorker(payload)
 	local jitterFrames = tonumber(payload.jitter_frames) or 0
 	local softResetIncludesMenuSequence = payload.soft_reset_includes_menu_sequence == "1"
 	if softResetIncludesMenuSequence and payload.game_id ~= "pokemon_firered_us" then
-		error(
+		raiseError(
 			"soft_reset action with menu sequence is currently implemented only for pokemon_firered_us."
 		)
 	end
@@ -1056,14 +1063,21 @@ local function receiveCommand()
 end
 
 local function onFrame()
-	if server == nil and client == nil then
+	if server == nil then
+		if client ~= nil then
+			workerLog("server missing while client is attached; closing stale client before rebind")
+			closeClient()
+		end
 		beginServer()
 	end
 	if client ~= nil then
 		local ok, receiveErr = pcall(receiveCommand)
 		if not ok then
 			workerLog("receiveCommand exception=" .. tostring(receiveErr))
-			closeClient()
+			sendResult({
+				"status=error",
+				"message=receiveCommand exception: " .. string.gsub(tostring(receiveErr), "[\t\r\n]", " "),
+			})
 		end
 	end
 	local ok, frameErr = pcall(processWorkerFrame)

@@ -41,6 +41,8 @@ class PolicyConfig(BaseModel):
     attempt_limit: Optional[int] = 100
     runtime_limit_hours: Optional[float] = Field(default=None, gt=0)
     attempt_failure_recovery_limit: int = Field(default=3, ge=0)
+    progress_stall_timeout_seconds: float = Field(default=300.0, gt=0)
+    high_level_recovery_limit: int = Field(default=3, ge=0)
 
 
 class InputActionConfig(BaseModel):

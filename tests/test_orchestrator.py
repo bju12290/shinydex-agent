@@ -62,6 +62,9 @@ class _StoppedRunner:
             "attempt_failure_rate": 0.0,
             "recoveries_total": 0,
             "consecutive_failed_attempts_max": 0,
+            "high_level_recoveries_total": 0,
+            "progress_stalls_total": 0,
+            "emulator_disconnects_total": 0,
             "distinct_pid_count": 1,
             "duplicate_pid_count": 0,
             "shiny_found": False,
@@ -86,6 +89,8 @@ class _StoppedRunner:
             ],
             "failed_attempts": [],
             "last_failed_attempt": None,
+            "last_high_level_failure": None,
+            "high_level_failures": [],
         }
 
     def run(self) -> dict:
@@ -114,6 +119,9 @@ class _FailedRunner:
             "attempt_failure_rate": 0.0,
             "recoveries_total": 0,
             "consecutive_failed_attempts_max": 0,
+            "high_level_recoveries_total": 0,
+            "progress_stalls_total": 0,
+            "emulator_disconnects_total": 0,
             "distinct_pid_count": 0,
             "duplicate_pid_count": 0,
             "shiny_found": False,
@@ -121,6 +129,8 @@ class _FailedRunner:
             "attempts": [],
             "failed_attempts": [],
             "last_failed_attempt": None,
+            "last_high_level_failure": None,
+            "high_level_failures": [],
         }
 
     def run(self) -> dict:
@@ -151,7 +161,13 @@ class _FakeConfig:
             jitter_frames_min=0,
             jitter_frames_max=30,
         )
-        self.policy = _Namespace(attempt_limit=100, runtime_limit_hours=None, attempt_failure_recovery_limit=3)
+        self.policy = _Namespace(
+            attempt_limit=100,
+            runtime_limit_hours=None,
+            attempt_failure_recovery_limit=3,
+            progress_stall_timeout_seconds=300.0,
+            high_level_recovery_limit=3,
+        )
         self.storage = _Namespace(root=root, db=root / "runs.db")
 
     def model_dump(self, mode: str = "json") -> dict:
@@ -170,6 +186,8 @@ class _FakeConfig:
                 "attempt_limit": self.policy.attempt_limit,
                 "runtime_limit_hours": self.policy.runtime_limit_hours,
                 "attempt_failure_recovery_limit": self.policy.attempt_failure_recovery_limit,
+                "progress_stall_timeout_seconds": self.policy.progress_stall_timeout_seconds,
+                "high_level_recovery_limit": self.policy.high_level_recovery_limit,
             },
             "storage": {"root": str(self.storage.root), "db": str(self.storage.db)},
         }
