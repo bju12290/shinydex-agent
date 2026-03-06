@@ -4,12 +4,14 @@ import json
 import shutil
 from dataclasses import asdict, dataclass
 import secrets
+from pathlib import Path
 from time import perf_counter
 from typing import Any
 
 from shinydex_agent.config.models import AgentConfig
 from shinydex_agent.core.run_context import RunContext
 from shinydex_agent.core.timeline import TimelineEvent, append_timeline_event
+from shinydex_agent.detectors.stuck import StuckDetector
 from shinydex_agent.emulator.base import EmulatorAdapter
 from shinydex_agent.emulator.errors import EmulatorCommandError
 from shinydex_agent.methods.base import MethodRunner
@@ -77,9 +79,10 @@ class SoftResetStarterRunner(MethodRunner):
         self._progress_stalls_total = 0
         self._emulator_disconnects_total = 0
         self._high_level_failures: list[dict[str, Any]] = []
-        self._last_successful_progress_at = utc_now()
-        self._last_frame_progress_at = utc_now()
-        self._last_observed_frame: int | None = None
+        self._stuck_detector = StuckDetector(
+            timeout_seconds=self.config.policy.progress_stall_timeout_seconds
+        )
+        self._stop_requested = False
         self._last_successful_artifact_path: str | None = None
         self._lua_client = SoftResetStarterLuaClient(
             host=self.config.emulator.lua_worker_host,
@@ -167,9 +170,10 @@ class SoftResetStarterRunner(MethodRunner):
         self._progress_stalls_total = 0
         self._emulator_disconnects_total = 0
         self._high_level_failures = []
-        self._last_successful_progress_at = utc_now()
-        self._last_frame_progress_at = utc_now()
-        self._last_observed_frame = None
+        self._stuck_detector = StuckDetector(
+            timeout_seconds=policy.progress_stall_timeout_seconds
+        )
+        self._stop_requested = False
         self._last_successful_artifact_path = None
         run_started = perf_counter()
 
@@ -177,6 +181,8 @@ class SoftResetStarterRunner(MethodRunner):
             if attempt_limit is not None and self._attempt_counter >= attempt_limit:
                 break
             if runtime_limit_seconds is not None and (perf_counter() - run_started) >= runtime_limit_seconds:
+                break
+            if self._should_stop():
                 break
             if not self._run_health_check():
                 continue
@@ -232,8 +238,7 @@ class SoftResetStarterRunner(MethodRunner):
 
             self._attempts.append(attempt)
             self._consecutive_failed_attempts = 0
-            now = utc_now()
-            self._last_successful_progress_at = now
+            self._stuck_detector.mark_progress()
             attempt_number = attempt["attempt"]
             self._capture_last_successful_artifact()
             append_timeline_event(
@@ -265,11 +270,27 @@ class SoftResetStarterRunner(MethodRunner):
 
         return self.result_snapshot()
 
+    def _should_stop(self) -> bool:
+        sentinel_path = Path(self.config.storage.root) / "STOP"
+        if sentinel_path.exists():
+            try:
+                sentinel_path.unlink()
+            except OSError:
+                pass
+            self._stop_requested = True
+            return True
+        return False
+
     def _run_health_check(self) -> bool:
-        policy = self.config.policy
         now = utc_now()
         frame = self.emulator.current_frame()
-        if frame is None:
+        detection = self._stuck_detector.evaluate({"current_frame": frame, "now": now})
+        if not detection["stuck"]:
+            return True
+
+        reason = detection["reason"]
+        details = detection["details"]
+        if reason == "emulator_disconnected":
             self._emulator_disconnects_total += 1
             self._recover_after_high_level_failure(
                 reason="emulator_disconnected",
@@ -278,39 +299,28 @@ class SoftResetStarterRunner(MethodRunner):
                     "emulator_disconnects_total": self._emulator_disconnects_total,
                 },
             )
-            return False
-
-        if self._last_observed_frame is None or frame != self._last_observed_frame:
-            self._last_observed_frame = frame
-            self._last_frame_progress_at = now
+        elif reason == "emulator_frame_stalled":
+            self._progress_stalls_total += 1
+            self._recover_after_high_level_failure(
+                reason="emulator_frame_stalled",
+                details={
+                    "attempt_cursor": self._attempt_counter + 1,
+                    "current_frame": details["current_frame"],
+                    "stalled_seconds": details["stalled_seconds"],
+                    "progress_stalls_total": self._progress_stalls_total,
+                },
+            )
         else:
-            stalled_seconds = (now - self._last_frame_progress_at).total_seconds()
-            if stalled_seconds >= policy.progress_stall_timeout_seconds:
-                self._progress_stalls_total += 1
-                self._recover_after_high_level_failure(
-                    reason="emulator_frame_stalled",
-                    details={
-                        "attempt_cursor": self._attempt_counter + 1,
-                        "current_frame": frame,
-                        "stalled_seconds": round(stalled_seconds, 3),
-                        "progress_stalls_total": self._progress_stalls_total,
-                    },
-                )
-                return False
-
-        progress_gap_seconds = (now - self._last_successful_progress_at).total_seconds()
-        if progress_gap_seconds >= policy.progress_stall_timeout_seconds:
             self._progress_stalls_total += 1
             self._recover_after_high_level_failure(
                 reason="attempt_progress_stalled",
                 details={
                     "attempt_cursor": self._attempt_counter + 1,
-                    "seconds_since_last_success": round(progress_gap_seconds, 3),
+                    "seconds_since_last_success": details["seconds_since_last_success"],
                     "progress_stalls_total": self._progress_stalls_total,
                 },
             )
-            return False
-        return True
+        return False
 
     def _recover_after_high_level_failure(self, *, reason: str, details: dict[str, Any]) -> None:
         self._high_level_recoveries_total += 1
@@ -477,6 +487,7 @@ class SoftResetStarterRunner(MethodRunner):
             "duplicate_pid_count": duplicate_pid_count,
             "shiny_found": self._shiny_found,
             "shiny_attempt": self._shiny_attempt,
+            "stop_requested": self._stop_requested,
             "attempts": attempts,
             "failed_attempts": failed_attempts,
             "last_failed_attempt": failed_attempts[-1] if failed_attempts else None,

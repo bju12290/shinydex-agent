@@ -230,5 +230,55 @@ class SoftResetStarterRunnerTests(unittest.TestCase):
             self.assertTrue(Path(snapshot["last_high_level_failure"]["diagnostic_path"]).exists())
 
 
+    def test_run_stops_on_sentinel_file(self) -> None:
+        config = build_default_config()
+        config.policy.attempt_limit = 100
+        config.method.capture_first_attempt = False
+        config.method.capture_shiny_screenshot = False
+
+        with TemporaryDirectory() as temp_dir:
+            storage_root = Path(temp_dir) / "runs"
+            storage_root.mkdir()
+            config.storage.root = storage_root  # type: ignore[assignment]
+            run_context = RunContext.create(storage_root)
+            runner = SoftResetStarterRunner(
+                config=config,
+                emulator=_FakeEmulator(),
+                run_context=run_context,
+            )
+
+            attempt_count = 0
+
+            def fake_run_attempt(self, **kwargs):
+                nonlocal attempt_count
+                attempt_count += 1
+                # Write sentinel after first attempt to trigger stop.
+                if attempt_count == 1:
+                    (storage_root / "STOP").write_text("", encoding="utf-8")
+                return {
+                    "jitter_frames": 4,
+                    "pid": 111,
+                    "species": 1,
+                    "level": 5,
+                    "hp": 20,
+                    "max_hp": 20,
+                    "personality": 111,
+                    "ot_id": 222,
+                    "shiny_value": 333,
+                    "is_shiny": False,
+                }
+
+            with patch.object(SoftResetStarterLuaClient, "run_attempt", fake_run_attempt):
+                result = runner.run()
+
+            # Should have stopped after 1 attempt (sentinel written after attempt 1,
+            # detected before attempt 2).
+            self.assertEqual(result["attempts_succeeded_total"], 1)
+            self.assertTrue(result["stop_requested"])
+            self.assertFalse(result["shiny_found"])
+            # Sentinel should have been deleted.
+            self.assertFalse((storage_root / "STOP").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

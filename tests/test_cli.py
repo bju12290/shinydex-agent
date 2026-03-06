@@ -133,6 +133,9 @@ def test_status_falls_back_to_latest_stored_run(tmp_path: Path) -> None:
             attempt_rate_per_min=9.0,
             distinct_pid_count=12,
             duplicate_pid_count=3,
+            high_level_recoveries_total=0,
+            progress_stalls_total=0,
+            emulator_disconnects_total=0,
             summary_path=run_dir / "summary.json",
             report_path=run_dir / "report.md",
         ),
@@ -151,6 +154,104 @@ def test_status_falls_back_to_latest_stored_run(tmp_path: Path) -> None:
     assert payload["attempts_total"] == 20
     assert payload["attempts_succeeded_total"] == 15
     assert payload["failed_attempts_total"] == 5
+
+
+def test_report_rerenders_existing_run(tmp_path: Path) -> None:
+    workspace = tmp_path / "runs"
+    run_dir = workspace / "20260304T010203Z-abc12345"
+    run_dir.mkdir(parents=True)
+    summary = {
+        "run_id": "20260304T010203Z-abc12345",
+        "timestamp": "2026-03-04T01:02:03+00:00",
+        "started_at": "2026-03-04T01:02:03+00:00",
+        "finished_at": "2026-03-04T01:05:00+00:00",
+        "status": "completed",
+        "error_message": None,
+        "game_id": "pokemon_firered_us",
+        "method_kind": "soft_reset_starter",
+        "target_label": "Bulbasaur",
+        "attempt_limit": 100,
+        "attempts_total": 10,
+        "runtime_seconds": 60.0,
+        "attempt_rate_per_min": 10.0,
+        "shiny_found": False,
+    }
+    (run_dir / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    # Ensure any stale report.md is overwritten.
+    (run_dir / "report.md").write_text("old report", encoding="utf-8")
+
+    result = runner.invoke(
+        cli.app,
+        ["report", "20260304T010203Z-abc12345", "--workspace", str(workspace)],
+    )
+
+    assert result.exit_code == 0
+    report_text = (run_dir / "report.md").read_text(encoding="utf-8")
+    assert "20260304T010203Z-abc12345" in report_text
+    assert "soft_reset_starter" in report_text
+    assert "old report" not in report_text
+
+
+def test_report_missing_run_exits_nonzero(tmp_path: Path) -> None:
+    workspace = tmp_path / "runs"
+    workspace.mkdir()
+
+    result = runner.invoke(
+        cli.app,
+        ["report", "nonexistent-run-id", "--workspace", str(workspace)],
+    )
+
+    assert result.exit_code == 1
+
+
+def test_report_json_output(tmp_path: Path) -> None:
+    workspace = tmp_path / "runs"
+    run_dir = workspace / "20260304T010203Z-abc12345"
+    run_dir.mkdir(parents=True)
+    summary = {
+        "run_id": "20260304T010203Z-abc12345",
+        "timestamp": "2026-03-04T01:02:03+00:00",
+        "started_at": "2026-03-04T01:02:03+00:00",
+        "finished_at": "2026-03-04T01:05:00+00:00",
+        "status": "completed",
+        "game_id": "pokemon_firered_us",
+        "method_kind": "soft_reset_starter",
+        "shiny_found": False,
+        "attempts_total": 5,
+        "attempt_limit": 100,
+        "runtime_seconds": 30.0,
+        "attempt_rate_per_min": 10.0,
+    }
+    (run_dir / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+
+    result = runner.invoke(
+        cli.app,
+        ["report", "20260304T010203Z-abc12345", "--workspace", str(workspace), "--json"],
+    )
+
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["run_id"] == "20260304T010203Z-abc12345"
+
+
+def test_stop_writes_sentinel(tmp_path: Path) -> None:
+    workspace = tmp_path / "runs"
+    workspace.mkdir()
+
+    result = runner.invoke(cli.app, ["stop", "--workspace", str(workspace)])
+
+    assert result.exit_code == 0
+    assert (workspace / "STOP").exists()
+
+
+def test_stop_creates_workspace_if_missing(tmp_path: Path) -> None:
+    workspace = tmp_path / "runs"
+    # Do not pre-create workspace — stop should create it.
+
+    result = runner.invoke(cli.app, ["stop", "--workspace", str(workspace)])
+
+    assert result.exit_code == 0
+    assert (workspace / "STOP").exists()
 
 
 def test_status_watch_prints_snapshot_then_exits_on_interrupt(tmp_path: Path, monkeypatch) -> None:
