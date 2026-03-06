@@ -13,7 +13,7 @@ import typer
 from shinydex_agent.config.defaults import build_default_config, render_default_config_yaml
 from shinydex_agent.config.load import load_config
 from shinydex_agent.core.orchestrator import Orchestrator
-from shinydex_agent.core.reporting import write_probe_report
+from shinydex_agent.core.reporting import render_run_report, write_probe_report
 from shinydex_agent.core.run_context import RunContext
 from shinydex_agent.core.status import read_status
 from shinydex_agent.core.timeline import TimelineEvent, append_timeline_event
@@ -228,6 +228,43 @@ def probe(
         typer.echo(f"Lua worker: {lua_worker_probe['host']}:{lua_worker_probe['port']} OK")
     if run_context is not None:
         typer.echo(f"Artifacts: {run_context.run_dir}")
+
+
+@app.command()
+def report(
+    run_id: str = typer.Argument(..., help="Run ID to re-render the report for."),
+    workspace: Path = typer.Option(Path("runs"), help="Root folder for run artifacts."),
+    json_output: bool = typer.Option(False, "--json", help="Print the summary as JSON."),
+) -> None:
+    """Re-render report.md for a past run from its summary.json."""
+    run_dir = workspace / run_id
+    summary_path = run_dir / "summary.json"
+    report_path = run_dir / "report.md"
+
+    if not summary_path.exists():
+        typer.echo(f"No summary found for run {run_id} at {summary_path}", err=True)
+        raise typer.Exit(code=1)
+
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    report_path.write_text(render_run_report(summary), encoding="utf-8")
+
+    if json_output:
+        typer.echo(json.dumps(summary, indent=2))
+        return
+
+    typer.echo(f"Report written to {report_path}")
+
+
+@app.command()
+def stop(
+    workspace: Path = typer.Option(Path("runs"), help="Runs workspace root where the sentinel will be written."),
+) -> None:
+    """Request a graceful stop for the currently running hunt."""
+    sentinel = workspace / "STOP"
+    sentinel.parent.mkdir(parents=True, exist_ok=True)
+    sentinel.write_text("", encoding="utf-8")
+    typer.echo(f"Stop requested. The running hunt will stop before the next attempt.")
+    typer.echo(f"Sentinel: {sentinel}")
 
 
 @app.command()

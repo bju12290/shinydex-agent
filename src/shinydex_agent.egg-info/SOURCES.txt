@@ -22,6 +22,7 @@ src/shinydex_agent/core/status.py
 src/shinydex_agent/core/timeline.py
 src/shinydex_agent/detectors/__init__.py
 src/shinydex_agent/detectors/base.py
+src/shinydex_agent/detectors/stuck.py
 src/shinydex_agent/emulator/__init__.py
 src/shinydex_agent/emulator/base.py
 src/shinydex_agent/emulator/errors.py
@@ -48,3 +49,4 @@ tests/test_reporting.py
 tests/test_soft_reset_starter_lua.py
 tests/test_soft_reset_starter_runner.py
 tests/test_storage.py
+tests/test_stuck_detector.py

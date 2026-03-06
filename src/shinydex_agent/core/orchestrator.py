@@ -73,7 +73,12 @@ class Orchestrator:
                 run_context=run_context,
             )
             result = runner.run()
-            status = "succeeded" if result["shiny_found"] else "completed"
+            if result["shiny_found"]:
+                status = "succeeded"
+            elif result.get("stop_requested"):
+                status = "stopped"
+            else:
+                status = "completed"
         except KeyboardInterrupt:
             status = "stopped"
             error_message = "Interrupted by user."
@@ -253,6 +258,7 @@ class Orchestrator:
             "duplicate_pid_count": 0,
             "shiny_found": False,
             "shiny_attempt": None,
+            "stop_requested": False,
             "attempts": [],
             "failed_attempts": [],
             "last_failed_attempt": None,

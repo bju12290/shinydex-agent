@@ -67,6 +67,16 @@ shinydex probe `
 
 The Python runner orchestrates runs and artifacts, but one full attempt is executed inside mGBA Lua and reported back over the local socket.
 
+### Repeatable timing architecture
+
+For repeatable menu/intro/navigation sequences (current and future supported games), use this default pattern in Lua:
+
+1. Wait for a **state checkpoint** (`wait_until`) that confirms the next phase is ready.
+2. Progress with **`tap_until`** until the next checkpoint is reached.
+3. Repeat per phase until the target gameplay state is reached.
+
+This "state gate + tap_until" pattern replaces timing-only button mashing and should be preferred over fixed frame waits.
+
 ## Dev relaunch helper
 
 For Windows dev loops, use [scripts/dev/restart-mgba-dev.ps1](/c:/Users/Brian/Documents/shinydex-agent/scripts/dev/restart-mgba-dev.ps1).

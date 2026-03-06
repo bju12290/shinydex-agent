@@ -1,0 +1,65 @@
+# Pokemon FireRed (US) — soft_reset_starter preset
+#
+# Usage:
+# 1. Copy to agent.yaml (or pass directly with --config).
+# 2. Start mGBA-http and load scripts/mgba/soft_reset_starter_worker.lua in mGBA.
+# 3. Load your savestate (just before choosing a starter) in mGBA.
+# 4. Set emulator.state_path to that savestate path, or use method.state_path.
+# 5. Set method.target_label to the starter you are hunting.
+# 6. Run `shinydex probe --verify-lua-worker` to verify connectivity.
+# 7. Run `shinydex run --attempt-limit 5` for a short validation pass.
+# 8. Remove the attempt_limit (or raise it) and set runtime_limit_hours for a full hunt.
+#
+# Notes:
+# - Attempt execution is Lua-only. Do not add Python-side timing logic.
+# - soft_reset_includes_menu_sequence injects the FireRed intro/menu sequence via
+#   state-driven checkpoints + tap_until loops in Lua.
+# - With debug_logging: true the Lua worker logs callback/task pointer transitions,
+#   which is useful for discovering new checkpoints.
+
+version: 1
+
+project:
+  game_id: pokemon_firered_us
+  display_name: Pokemon FireRed (US)
+  generation: 3
+
+emulator:
+  adapter: mgba_http
+  base_url: http://127.0.0.1:5000
+  rom_path: null
+  state_path: null               # set to your savestate path, e.g. states/before_starter.ss1
+  lua_worker_host: 127.0.0.1
+  lua_worker_port: 8765
+  lua_worker_timeout_seconds: 30.0
+
+method:
+  kind: soft_reset_starter
+  execution_backend: lua_socket
+  soft_reset_includes_menu_sequence: true
+  state_path: null               # overrides emulator.state_path if set
+  party_slot: 1
+  target_label: Bulbasaur        # change to the starter you are hunting
+  actions:
+  - kind: soft_reset
+    repeat: 1
+  jitter_frames_min: 0
+  jitter_frames_max: 30
+  auto_advance_until_party: false
+  party_ready_tap_interval_frames: 8
+  party_ready_timeout_frames: 600
+  capture_first_attempt: true
+  capture_shiny_screenshot: true
+  debug_logging: false
+
+storage:
+  root: runs
+  db: runs/runs.db
+
+policy:
+  stop_on_shiny: true
+  attempt_limit: null            # set to a number or use runtime_limit_hours
+  runtime_limit_hours: 12.0      # stop after 12 hours; requires at least one stop condition
+  attempt_failure_recovery_limit: 3
+  progress_stall_timeout_seconds: 300.0
+  high_level_recovery_limit: 3
