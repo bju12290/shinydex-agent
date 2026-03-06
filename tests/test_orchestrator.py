@@ -143,6 +143,11 @@ class _FailedRunner:
         return None
 
 
+class _SentinelStoppedRunner(_StoppedRunner):
+    def run(self) -> dict:
+        return {**self._result, "stop_requested": True}
+
+
 class _Namespace:
     def __init__(self, **kwargs) -> None:
         for key, value in kwargs.items():
@@ -228,3 +233,20 @@ class OrchestratorTests(unittest.TestCase):
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
             self.assertEqual(summary["status"], "failed")
             self.assertEqual(summary["error_message"], "boom")
+
+    def test_run_records_stopped_status_on_sentinel_stop(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            config = _FakeConfig(Path(temp_dir))
+            with patch("shinydex_agent.core.orchestrator.MgbaHttpAdapter", _FakeAdapter), patch(
+                "shinydex_agent.core.orchestrator.SoftResetStarterRunner", _SentinelStoppedRunner
+            ):
+                result = Orchestrator(config=config).run()
+
+            summary = result["summary"]
+            self.assertEqual(summary["status"], "stopped")
+            self.assertEqual(summary["attempts_total"], 1)
+            self.assertEqual(summary["last_attempt"]["pid"], 123)
+
+            runs = list_runs(config.storage.db, limit=5)
+            self.assertEqual(runs[0].status, "stopped")
+            self.assertEqual(runs[0].attempts_total, 1)

@@ -65,7 +65,7 @@ method:
 
 storage:
   root: runs
-  db: runs\runs.db
+  db: runs/runs.db
 
 policy:
   stop_on_shiny: true
