@@ -38,6 +38,9 @@ class StorageTests(unittest.TestCase):
                     attempt_rate_per_min=2.0,
                     distinct_pid_count=2,
                     duplicate_pid_count=0,
+                    high_level_recoveries_total=1,
+                    progress_stalls_total=0,
+                    emulator_disconnects_total=1,
                     summary_path=Path(temp_dir) / "summary.json",
                     report_path=Path(temp_dir) / "report.md",
                 ),
@@ -109,3 +112,5 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(run_stats["run"]["attempts_total"], 3)
             self.assertEqual(run_stats["run"]["attempts_succeeded_total"], 2)
             self.assertEqual(run_stats["run"]["failed_attempts_total"], 1)
+            self.assertEqual(run_stats["run"]["high_level_recoveries_total"], 1)
+            self.assertEqual(run_stats["run"]["emulator_disconnects_total"], 1)

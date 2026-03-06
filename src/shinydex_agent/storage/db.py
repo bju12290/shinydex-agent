@@ -37,12 +37,18 @@ def initialize_db(path: Path) -> None:
                 attempt_rate_per_min REAL NOT NULL,
                 distinct_pid_count INTEGER NOT NULL,
                 duplicate_pid_count INTEGER NOT NULL,
+                high_level_recoveries_total INTEGER NOT NULL DEFAULT 0,
+                progress_stalls_total INTEGER NOT NULL DEFAULT 0,
+                emulator_disconnects_total INTEGER NOT NULL DEFAULT 0,
                 summary_path TEXT NOT NULL,
                 report_path TEXT NOT NULL
             )
             """
         )
         _ensure_column(connection, "runs", "failed_attempts_total", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "runs", "high_level_recoveries_total", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "runs", "progress_stalls_total", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "runs", "emulator_disconnects_total", "INTEGER NOT NULL DEFAULT 0")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS attempts (
@@ -104,9 +110,12 @@ def store_run(path: Path, record: RunRecord) -> None:
                 attempt_rate_per_min,
                 distinct_pid_count,
                 duplicate_pid_count,
+                high_level_recoveries_total,
+                progress_stalls_total,
+                emulator_disconnects_total,
                 summary_path,
                 report_path
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.run_id,
@@ -123,6 +132,9 @@ def store_run(path: Path, record: RunRecord) -> None:
                 record.attempt_rate_per_min,
                 record.distinct_pid_count,
                 record.duplicate_pid_count,
+                record.high_level_recoveries_total,
+                record.progress_stalls_total,
+                record.emulator_disconnects_total,
                 str(record.summary_path),
                 str(record.report_path),
             ),
@@ -190,6 +202,7 @@ def store_attempts(path: Path, attempts: Iterable[AttemptRecord]) -> None:
 def list_runs(path: Path, *, limit: int = 20) -> list[RunRecord]:
     if not path.exists():
         return []
+    initialize_db(path)
     connection = _connect(path)
     try:
         rows = connection.execute(
@@ -209,6 +222,9 @@ def list_runs(path: Path, *, limit: int = 20) -> list[RunRecord]:
                 attempt_rate_per_min,
                 distinct_pid_count,
                 duplicate_pid_count,
+                high_level_recoveries_total,
+                progress_stalls_total,
+                emulator_disconnects_total,
                 summary_path,
                 report_path
             FROM runs
@@ -233,6 +249,9 @@ def list_runs(path: Path, *, limit: int = 20) -> list[RunRecord]:
                 attempt_rate_per_min=row["attempt_rate_per_min"],
                 distinct_pid_count=row["distinct_pid_count"],
                 duplicate_pid_count=row["duplicate_pid_count"],
+                high_level_recoveries_total=row["high_level_recoveries_total"],
+                progress_stalls_total=row["progress_stalls_total"],
+                emulator_disconnects_total=row["emulator_disconnects_total"],
                 summary_path=Path(row["summary_path"]),
                 report_path=Path(row["report_path"]),
             )
@@ -257,6 +276,7 @@ def get_stats(path: Path, *, run_id: str | None = None) -> dict[str, Any]:
             "jitter_frames_max": None,
             "jitter_frames_avg": None,
         }
+    initialize_db(path)
 
     connection = _connect(path)
     try:
@@ -329,13 +349,16 @@ def get_stats(path: Path, *, run_id: str | None = None) -> dict[str, Any]:
                     shiny_found,
                     attempts_total,
                     failed_attempts_total,
-                    runtime_seconds,
-                    attempt_rate_per_min,
-                    distinct_pid_count,
-                    duplicate_pid_count,
-                    summary_path,
-                    report_path
-                FROM runs
+                runtime_seconds,
+                attempt_rate_per_min,
+                distinct_pid_count,
+                duplicate_pid_count,
+                high_level_recoveries_total,
+                progress_stalls_total,
+                emulator_disconnects_total,
+                summary_path,
+                report_path
+            FROM runs
                 WHERE run_id = ?
                 """,
                 (run_id,),
@@ -364,6 +387,9 @@ def get_stats(path: Path, *, run_id: str | None = None) -> dict[str, Any]:
                     "attempt_rate_per_min": run_details["attempt_rate_per_min"],
                     "distinct_pid_count": run_details["distinct_pid_count"],
                     "duplicate_pid_count": run_details["duplicate_pid_count"],
+                    "high_level_recoveries_total": run_details["high_level_recoveries_total"],
+                    "progress_stalls_total": run_details["progress_stalls_total"],
+                    "emulator_disconnects_total": run_details["emulator_disconnects_total"],
                     "summary_path": run_details["summary_path"],
                     "report_path": run_details["report_path"],
                 }

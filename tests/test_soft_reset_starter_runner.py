@@ -17,6 +17,13 @@ from shinydex_agent.methods.soft_reset_starter_lua import SoftResetStarterLuaCli
 
 
 class _FakeEmulator:
+    def __init__(self) -> None:
+        self._frame = 0
+
+    def current_frame(self) -> int:
+        self._frame += 1
+        return self._frame
+
     def capture_screenshot(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"fake-png")
@@ -64,6 +71,7 @@ class SoftResetStarterRunnerTests(unittest.TestCase):
             self.assertEqual(result["attempt_failure_rate"], 0.5)
             self.assertEqual(result["recoveries_total"], 1)
             self.assertEqual(result["consecutive_failed_attempts_max"], 1)
+            self.assertEqual(result["high_level_recoveries_total"], 0)
             self.assertEqual(result["attempts"][0]["attempt"], 2)
             self.assertEqual(result["failed_attempts"][0]["attempt"], 1)
             self.assertIn("Party slot 1 was not populated", result["last_failed_attempt"]["error_message"])
@@ -142,6 +150,7 @@ class SoftResetStarterRunnerTests(unittest.TestCase):
             self.assertEqual(snapshot["failed_attempts_total"], 3)
             self.assertEqual(snapshot["recoveries_total"], 2)
             self.assertEqual(snapshot["consecutive_failed_attempts_max"], 3)
+            self.assertEqual(snapshot["high_level_recoveries_total"], 0)
             self.assertIsNotNone(snapshot["last_failed_attempt"]["artifact_path"])
             self.assertIsNone(snapshot["last_failed_attempt"]["last_successful_artifact_path"])
             self.assertTrue(Path(snapshot["last_failed_attempt"]["artifact_path"]).exists())
@@ -188,6 +197,37 @@ class SoftResetStarterRunnerTests(unittest.TestCase):
             self.assertIsNotNone(result["last_failed_attempt"]["last_successful_artifact_path"])
             self.assertTrue(Path(result["last_failed_attempt"]["artifact_path"]).exists())
             self.assertTrue(Path(result["last_failed_attempt"]["last_successful_artifact_path"]).exists())
+
+    def test_run_fails_after_exceeding_high_level_recovery_limit(self) -> None:
+        config = build_default_config()
+        config.policy.attempt_limit = 10
+        config.policy.high_level_recovery_limit = 1
+        config.method.capture_first_attempt = False
+        config.method.capture_shiny_screenshot = False
+
+        with TemporaryDirectory() as temp_dir:
+            run_context = RunContext.create(Path(temp_dir))
+
+            class _DisconnectedEmulator(_FakeEmulator):
+                def current_frame(self) -> int | None:  # type: ignore[override]
+                    return None
+
+            runner = SoftResetStarterRunner(
+                config=config,
+                emulator=_DisconnectedEmulator(),
+                run_context=run_context,
+            )
+
+            with self.assertRaisesRegex(EmulatorCommandError, "Exceeded high-level recovery limit"):
+                runner.run()
+
+            snapshot = runner.result_snapshot()
+            self.assertEqual(snapshot["attempts_total"], 0)
+            self.assertEqual(snapshot["high_level_recoveries_total"], 2)
+            self.assertEqual(snapshot["emulator_disconnects_total"], 2)
+            self.assertIsNotNone(snapshot["last_high_level_failure"])
+            self.assertEqual(snapshot["last_high_level_failure"]["reason"], "emulator_disconnected")
+            self.assertTrue(Path(snapshot["last_high_level_failure"]["diagnostic_path"]).exists())
 
 
 if __name__ == "__main__":

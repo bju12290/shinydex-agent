@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 from dataclasses import asdict, dataclass
 import secrets
@@ -72,6 +73,13 @@ class SoftResetStarterRunner(MethodRunner):
         self._recoveries_total = 0
         self._consecutive_failed_attempts = 0
         self._consecutive_failed_attempts_max = 0
+        self._high_level_recoveries_total = 0
+        self._progress_stalls_total = 0
+        self._emulator_disconnects_total = 0
+        self._high_level_failures: list[dict[str, Any]] = []
+        self._last_successful_progress_at = utc_now()
+        self._last_frame_progress_at = utc_now()
+        self._last_observed_frame: int | None = None
         self._last_successful_artifact_path: str | None = None
         self._lua_client = SoftResetStarterLuaClient(
             host=self.config.emulator.lua_worker_host,
@@ -155,6 +163,13 @@ class SoftResetStarterRunner(MethodRunner):
         self._recoveries_total = 0
         self._consecutive_failed_attempts = 0
         self._consecutive_failed_attempts_max = 0
+        self._high_level_recoveries_total = 0
+        self._progress_stalls_total = 0
+        self._emulator_disconnects_total = 0
+        self._high_level_failures = []
+        self._last_successful_progress_at = utc_now()
+        self._last_frame_progress_at = utc_now()
+        self._last_observed_frame = None
         self._last_successful_artifact_path = None
         run_started = perf_counter()
 
@@ -163,6 +178,8 @@ class SoftResetStarterRunner(MethodRunner):
                 break
             if runtime_limit_seconds is not None and (perf_counter() - run_started) >= runtime_limit_seconds:
                 break
+            if not self._run_health_check():
+                continue
 
             attempt_number, jitter_frames, started, timer_start = self._begin_attempt()
             try:
@@ -215,6 +232,8 @@ class SoftResetStarterRunner(MethodRunner):
 
             self._attempts.append(attempt)
             self._consecutive_failed_attempts = 0
+            now = utc_now()
+            self._last_successful_progress_at = now
             attempt_number = attempt["attempt"]
             self._capture_last_successful_artifact()
             append_timeline_event(
@@ -245,6 +264,111 @@ class SoftResetStarterRunner(MethodRunner):
                     break
 
         return self.result_snapshot()
+
+    def _run_health_check(self) -> bool:
+        policy = self.config.policy
+        now = utc_now()
+        frame = self.emulator.current_frame()
+        if frame is None:
+            self._emulator_disconnects_total += 1
+            self._recover_after_high_level_failure(
+                reason="emulator_disconnected",
+                details={
+                    "attempt_cursor": self._attempt_counter + 1,
+                    "emulator_disconnects_total": self._emulator_disconnects_total,
+                },
+            )
+            return False
+
+        if self._last_observed_frame is None or frame != self._last_observed_frame:
+            self._last_observed_frame = frame
+            self._last_frame_progress_at = now
+        else:
+            stalled_seconds = (now - self._last_frame_progress_at).total_seconds()
+            if stalled_seconds >= policy.progress_stall_timeout_seconds:
+                self._progress_stalls_total += 1
+                self._recover_after_high_level_failure(
+                    reason="emulator_frame_stalled",
+                    details={
+                        "attempt_cursor": self._attempt_counter + 1,
+                        "current_frame": frame,
+                        "stalled_seconds": round(stalled_seconds, 3),
+                        "progress_stalls_total": self._progress_stalls_total,
+                    },
+                )
+                return False
+
+        progress_gap_seconds = (now - self._last_successful_progress_at).total_seconds()
+        if progress_gap_seconds >= policy.progress_stall_timeout_seconds:
+            self._progress_stalls_total += 1
+            self._recover_after_high_level_failure(
+                reason="attempt_progress_stalled",
+                details={
+                    "attempt_cursor": self._attempt_counter + 1,
+                    "seconds_since_last_success": round(progress_gap_seconds, 3),
+                    "progress_stalls_total": self._progress_stalls_total,
+                },
+            )
+            return False
+        return True
+
+    def _recover_after_high_level_failure(self, *, reason: str, details: dict[str, Any]) -> None:
+        self._high_level_recoveries_total += 1
+        failure = {
+            "timestamp": utc_now().isoformat(),
+            "reason": reason,
+            "recovery_count": self._high_level_recoveries_total,
+            "details": details,
+        }
+        self._capture_high_level_failure_artifacts(failure)
+        self._high_level_failures.append(failure)
+        self._lua_client.close()
+        append_timeline_event(
+            self.run_context.timeline_path,
+            TimelineEvent(
+                event="high_level_recovery",
+                timestamp=utc_now(),
+                details=failure,
+            ),
+        )
+        if self._high_level_recoveries_total > self.config.policy.high_level_recovery_limit:
+            append_timeline_event(
+                self.run_context.timeline_path,
+                TimelineEvent(
+                    event="high_level_recovery_terminal",
+                    timestamp=utc_now(),
+                    details=failure,
+                ),
+            )
+            raise EmulatorCommandError(
+                "Exceeded high-level recovery limit "
+                f"({self.config.policy.high_level_recovery_limit}) after {reason}."
+            )
+
+    def _capture_high_level_failure_artifacts(self, failure: dict[str, Any]) -> None:
+        recovery_count = failure["recovery_count"]
+        screenshot_path = self.run_context.frames_dir / f"high_level_failure_{recovery_count:04d}.png"
+        try:
+            self.emulator.capture_screenshot(screenshot_path)
+        except Exception:
+            failure["artifact_path"] = None
+        else:
+            failure["artifact_path"] = str(screenshot_path)
+
+        payload_path = self.run_context.memory_dir / f"high_level_failure_{recovery_count:04d}.json"
+        payload = {
+            "reason": failure["reason"],
+            "timestamp": failure["timestamp"],
+            "recovery_count": recovery_count,
+            "details": failure["details"],
+            "attempts_total": self._attempt_counter,
+            "attempts_succeeded_total": len(self._attempts),
+            "failed_attempts_total": len(self._failed_attempts),
+            "recoveries_total": self._recoveries_total,
+            "high_level_recoveries_total": self._high_level_recoveries_total,
+        }
+        payload_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        failure["diagnostic_path"] = str(payload_path)
 
     def _build_failed_attempt(
         self,
@@ -346,6 +470,9 @@ class SoftResetStarterRunner(MethodRunner):
             "attempt_failure_rate": attempt_failure_rate,
             "recoveries_total": self._recoveries_total,
             "consecutive_failed_attempts_max": self._consecutive_failed_attempts_max,
+            "high_level_recoveries_total": self._high_level_recoveries_total,
+            "progress_stalls_total": self._progress_stalls_total,
+            "emulator_disconnects_total": self._emulator_disconnects_total,
             "distinct_pid_count": distinct_pid_count,
             "duplicate_pid_count": duplicate_pid_count,
             "shiny_found": self._shiny_found,
@@ -353,4 +480,6 @@ class SoftResetStarterRunner(MethodRunner):
             "attempts": attempts,
             "failed_attempts": failed_attempts,
             "last_failed_attempt": failed_attempts[-1] if failed_attempts else None,
+            "last_high_level_failure": self._high_level_failures[-1] if self._high_level_failures else None,
+            "high_level_failures": list(self._high_level_failures),
         }

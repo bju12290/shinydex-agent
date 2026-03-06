@@ -272,6 +272,9 @@ def run(
     typer.echo(f"Attempts failed: {summary['failed_attempts_total']}")
     typer.echo(f"Attempt failure rate: {summary['attempt_failure_rate']}")
     typer.echo(f"Recoveries: {summary['recoveries_total']}")
+    typer.echo(f"High-level recoveries: {summary['high_level_recoveries_total']}")
+    typer.echo(f"Progress stalls: {summary['progress_stalls_total']}")
+    typer.echo(f"Emulator disconnects: {summary['emulator_disconnects_total']}")
     typer.echo(f"Shiny found: {summary['shiny_found']}")
     typer.echo(f"Artifacts: {run_context.run_dir}")
     if summary["status"] == "stopped":
@@ -313,6 +316,9 @@ def list(
                         "attempt_rate_per_min": run.attempt_rate_per_min,
                         "distinct_pid_count": run.distinct_pid_count,
                         "duplicate_pid_count": run.duplicate_pid_count,
+                        "high_level_recoveries_total": run.high_level_recoveries_total,
+                        "progress_stalls_total": run.progress_stalls_total,
+                        "emulator_disconnects_total": run.emulator_disconnects_total,
                         "summary_path": str(run.summary_path),
                         "report_path": str(run.report_path),
                     }
@@ -339,6 +345,7 @@ def list(
                     f"successes={run.attempts_total - run.failed_attempts_total}",
                     f"failures={run.failed_attempts_total}",
                     f"dup_pids={run.duplicate_pid_count}",
+                    f"hi_recoveries={run.high_level_recoveries_total}",
                     run.started_at,
                 ]
             )
@@ -408,6 +415,9 @@ def stats(
         typer.echo(f"Attempt failure rate: {run['attempt_failure_rate']}")
         typer.echo(f"Duplicate PIDs: {run['duplicate_pid_count']}")
         typer.echo(f"Distinct PIDs: {run['distinct_pid_count']}")
+        typer.echo(f"High-level recoveries: {run['high_level_recoveries_total']}")
+        typer.echo(f"Progress stalls: {run['progress_stalls_total']}")
+        typer.echo(f"Emulator disconnects: {run['emulator_disconnects_total']}")
         typer.echo(f"Summary: {run['summary_path']}")
         typer.echo(f"Report: {run['report_path']}")
         typer.echo(f"Jitter range: {summary['jitter_frames_min']}-{summary['jitter_frames_max']}")
