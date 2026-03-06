@@ -1,4 +1,4 @@
-import json
+﻿import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
@@ -78,11 +78,16 @@ class ReportingTests(unittest.TestCase):
                 "attempt_failure_rate": 0.3333,
                 "recoveries_total": 1,
                 "consecutive_failed_attempts_max": 1,
+                "high_level_recoveries_total": 2,
+                "progress_stalls_total": 1,
+                "emulator_disconnects_total": 1,
                 "shiny_found": False,
                 "jitter_frames_min": 0,
                 "jitter_frames_max": 30,
                 "distinct_pid_count": 2,
                 "duplicate_pid_count": 0,
+                "progress_stall_timeout_seconds": 300.0,
+                "high_level_recovery_limit": 3,
                 "error_message": "boom",
                 "last_attempt": {
                     "attempt": 2,
@@ -101,6 +106,12 @@ class ReportingTests(unittest.TestCase):
                     "artifact_path": "runs/run-123/frames/attempt_0003_failure.png",
                     "last_successful_artifact_path": "runs/run-123/frames/attempt_0003_last_successful.png",
                 },
+                "last_high_level_failure": {
+                    "reason": "emulator_disconnected",
+                    "recovery_count": 2,
+                    "artifact_path": "runs/run-123/frames/high_level_failure_0002.png",
+                    "diagnostic_path": "runs/run-123/memory/high_level_failure_0002.json",
+                },
             }
         )
 
@@ -116,9 +127,17 @@ class ReportingTests(unittest.TestCase):
         self.assertIn("Attempt failure rate: 0.3333", report)
         self.assertIn("Recoveries total: 1", report)
         self.assertIn("Attempt failure recovery limit: 3", report)
+        self.assertIn("High-level recoveries total: 2", report)
+        self.assertIn("Progress stalls total: 1", report)
+        self.assertIn("Emulator disconnects total: 1", report)
+        self.assertIn("Progress stall timeout seconds: 300.0", report)
+        self.assertIn("High-level recovery limit: 3", report)
         self.assertIn("## Last Failed Attempt", report)
         self.assertIn("Artifact path: runs/run-123/frames/attempt_0003_failure.png", report)
         self.assertIn(
             "Last successful artifact path: runs/run-123/frames/attempt_0003_last_successful.png",
             report,
         )
+        self.assertIn("## Last High-Level Failure", report)
+        self.assertIn("Reason: emulator_disconnected", report)
+        self.assertIn("Diagnostic path: runs/run-123/memory/high_level_failure_0002.json", report)

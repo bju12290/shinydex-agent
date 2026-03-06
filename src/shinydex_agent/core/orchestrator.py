@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -114,6 +114,9 @@ class Orchestrator:
                     "attempt_failure_rate": result["attempt_failure_rate"],
                     "recoveries_total": result["recoveries_total"],
                     "consecutive_failed_attempts_max": result["consecutive_failed_attempts_max"],
+                    "high_level_recoveries_total": result["high_level_recoveries_total"],
+                    "progress_stalls_total": result["progress_stalls_total"],
+                    "emulator_disconnects_total": result["emulator_disconnects_total"],
                     "shiny_found": result["shiny_found"],
                     "error_message": error_message,
                 },
@@ -138,6 +141,9 @@ class Orchestrator:
                 attempt_rate_per_min=summary["attempt_rate_per_min"],
                 distinct_pid_count=summary["distinct_pid_count"],
                 duplicate_pid_count=summary["duplicate_pid_count"],
+                high_level_recoveries_total=summary["high_level_recoveries_total"],
+                progress_stalls_total=summary["progress_stalls_total"],
+                emulator_disconnects_total=summary["emulator_disconnects_total"],
                 summary_path=run_context.summary_path,
                 report_path=run_context.report_path,
             ),
@@ -199,6 +205,8 @@ class Orchestrator:
             "attempt_limit": self.config.policy.attempt_limit,
             "runtime_limit_hours": self.config.policy.runtime_limit_hours,
             "attempt_failure_recovery_limit": self.config.policy.attempt_failure_recovery_limit,
+            "progress_stall_timeout_seconds": self.config.policy.progress_stall_timeout_seconds,
+            "high_level_recovery_limit": self.config.policy.high_level_recovery_limit,
             "jitter_frames_min": result["jitter_frames_min"],
             "jitter_frames_max": result["jitter_frames_max"],
             "attempts_total": result["attempts_total"],
@@ -209,13 +217,18 @@ class Orchestrator:
             "attempt_failure_rate": result["attempt_failure_rate"],
             "recoveries_total": result["recoveries_total"],
             "consecutive_failed_attempts_max": result["consecutive_failed_attempts_max"],
+            "high_level_recoveries_total": result["high_level_recoveries_total"],
+            "progress_stalls_total": result["progress_stalls_total"],
+            "emulator_disconnects_total": result["emulator_disconnects_total"],
             "distinct_pid_count": result["distinct_pid_count"],
             "duplicate_pid_count": result["duplicate_pid_count"],
             "shiny_found": result["shiny_found"],
             "shiny_attempt": result["shiny_attempt"],
             "last_attempt": result["attempts"][-1] if result["attempts"] else None,
             "last_failed_attempt": result["last_failed_attempt"],
+            "last_high_level_failure": result["last_high_level_failure"],
             "failed_attempts": result["failed_attempts"],
+            "high_level_failures": result["high_level_failures"],
         }
 
     def _empty_result(self) -> dict[str, Any]:
@@ -233,6 +246,9 @@ class Orchestrator:
             "attempt_failure_rate": 0.0,
             "recoveries_total": 0,
             "consecutive_failed_attempts_max": 0,
+            "high_level_recoveries_total": 0,
+            "progress_stalls_total": 0,
+            "emulator_disconnects_total": 0,
             "distinct_pid_count": 0,
             "duplicate_pid_count": 0,
             "shiny_found": False,
@@ -240,6 +256,8 @@ class Orchestrator:
             "attempts": [],
             "failed_attempts": [],
             "last_failed_attempt": None,
+            "last_high_level_failure": None,
+            "high_level_failures": [],
         }
 
     def _timeline_event_name(self, status: str) -> str:

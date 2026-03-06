@@ -4,6 +4,9 @@ local clientBuffer = ""
 local worker = nil
 local LOG_PREFIX = "[ShinyDexWorker] "
 local resolvedRuntimeProfiles = {}
+local raiseError = _G.error or function(message)
+	assert(false, message)
+end
 
 local BUTTON_BITS = {
 	A = 1,
@@ -30,8 +33,8 @@ local PROFILES = {
 
 local RUNTIME_PROFILES = {
 	pokemon_firered_us = {
-		gMainHint = 0x030022C0,
-		gTasksHint = 0x03005E00,
+		gMainHint = 0x030030F0,
+		gTasksHint = 0x03005090,
 		iwramStart = 0x03000000,
 		iwramEnd = 0x03008000,
 		taskCount = 16,
@@ -287,6 +290,8 @@ local function readRuntimeSnapshot(gameId)
 			table.insert(snapshot.activeTasks, {
 				slot = taskIndex,
 				func = normalizePointer(emu:read32(taskAddress)),
+				data0 = emu:read16(taskAddress + 8),
+				data1 = emu:read16(taskAddress + 10),
 			})
 		end
 	end
@@ -299,7 +304,12 @@ local function runtimeSnapshotKey(snapshot)
 	end
 	local taskParts = {}
 	for _, task in ipairs(snapshot.activeTasks) do
-		table.insert(taskParts, tostring(task.slot) .. ":" .. formatHex(task.func))
+		table.insert(
+			taskParts,
+			tostring(task.slot) ..
+			":" .. formatHex(task.func) ..
+			"(d0=" .. tostring(task.data0) .. ",d1=" .. tostring(task.data1) .. ")"
+		)
 	end
 	return formatHex(snapshot.callback2) .. "|" .. table.concat(taskParts, ",")
 end
@@ -327,7 +337,12 @@ local function maybeLogRuntimeSnapshot()
 	worker.lastRuntimeSnapshotKey = key
 	local taskParts = {}
 	for _, task in ipairs(snapshot.activeTasks) do
-		table.insert(taskParts, tostring(task.slot) .. ":" .. formatHex(task.func))
+		table.insert(
+			taskParts,
+			tostring(task.slot) ..
+			":" .. formatHex(task.func) ..
+			"(d0=" .. tostring(task.data0) .. ",d1=" .. tostring(task.data1) .. ")"
+		)
 	end
 	debugLog(
 		"frame=" .. tostring(emu:currentFrame()) ..
@@ -405,8 +420,10 @@ local function appendTapUntilAction(target, checkpoint, button, durationFrames, 
 end
 
 local function appendFireRedMenuSequence(target)
-	appendAction(target, "wait", "", {}, 180, 1)   -- skip copyright/logo screens (~3s)
-	appendTapUntilAction(target, "firered_overworld_ready", "A", 1620, 8)  -- faster taps
+	-- Drive each transition by state, while tolerating swallowed inputs during startup.
+	appendTapUntilAction(target, "firered_title_input_ready", "A", 3600, 8)
+	appendTapUntilAction(target, "firered_main_menu_input_ready", "A", 1200, 8)
+	appendTapUntilAction(target, "firered_overworld_ready", "A", 2400, 8)
 	appendAction(target, "tap", "B", {}, 2, 1)
 end
 
@@ -419,7 +436,7 @@ local function expandActions(rawActions, jitterFrames, softResetIncludesMenuSequ
 				if gameId == "pokemon_firered_us" then
 					appendFireRedMenuSequence(actions)
 				else
-					error(
+					raiseError(
 						"soft_reset action with menu sequence is currently implemented only for pokemon_firered_us."
 					)
 				end
@@ -492,22 +509,71 @@ local function isCheckpointSatisfied(checkpoint)
 		end
 		return false
 	end
+	local function findActiveTask(snapshot, expectedTask)
+		local normalizedTask = normalizePointer(expectedTask)
+		for _, task in ipairs(snapshot.activeTasks) do
+			if task.func == normalizedTask then
+				return task
+			end
+		end
+		return nil
+	end
 	if checkpoint == "party_slot_ready" then
 		local profile = PROFILES[worker.gameId]
 		if not profile then
-			error("Unsupported game_id " .. tostring(worker.gameId))
+			raiseError("Unsupported game_id " .. tostring(worker.gameId))
 		end
 		local partyCount = emu:read8(profile.partyCountAddress)
 		return partyCount >= worker.partySlot
 	end
+	if checkpoint == "firered_intro_input_ready" then
+		local snapshot = readRuntimeSnapshot(worker.gameId)
+		if snapshot == nil then
+			return false
+		end
+		if snapshot.callback2 ~= normalizePointer(0x080EC9E8) then
+			return false
+		end
+		local introTask = findActiveTask(snapshot, 0x080ECAC4)
+		if introTask ~= nil then
+			return true
+		end
+		-- Fallback for revision/probe drift: callback gate still allows progression.
+		return true
+	end
 	if checkpoint == "firered_soft_reset_copyright_ready" then
-		return matchesRuntimeState(0x080EC9E8, 0x080ECAC4)
+		-- Backward-compatible alias.
+		return isCheckpointSatisfied("firered_intro_input_ready")
 	end
 	if checkpoint == "firered_title_input_ready" then
-		return matchesRuntimeState(0x08078BB0, nil)
+		local snapshot = readRuntimeSnapshot(worker.gameId)
+		if snapshot == nil then
+			return false
+		end
+		if snapshot.callback2 ~= normalizePointer(0x08078BB0) then
+			return false
+		end
+		local titleTask = findActiveTask(snapshot, 0x08078C38)
+		if titleTask ~= nil then
+			return titleTask.data0 == 3
+		end
+		-- Fallback for revision/probe drift: callback gate still allows progression.
+		return true
 	end
 	if checkpoint == "firered_main_menu_input_ready" then
-		return matchesRuntimeState(0x0800C2E8, nil)
+		local snapshot = readRuntimeSnapshot(worker.gameId)
+		if snapshot == nil then
+			return false
+		end
+		if snapshot.callback2 ~= normalizePointer(0x0800C2E8) then
+			return false
+		end
+		local menuTask = findActiveTask(snapshot, 0x0800CA68)
+		if menuTask ~= nil then
+			return menuTask.data0 >= 1 and menuTask.data1 == 0
+		end
+		-- Fallback for revision/probe drift: callback gate still allows progression.
+		return true
 	end
 	if checkpoint == "firered_overworld_ready" then
 		return matchesRuntimeState(0x080565C8, nil)
@@ -534,8 +600,10 @@ local function isCheckpointSatisfied(checkpoint)
 		end
 		return false
 	end
-	error("Unsupported checkpoint " .. tostring(checkpoint))
+	raiseError("Unsupported checkpoint " .. tostring(checkpoint))
 end
+
+local closeClient
 
 local function beginServer()
 	if server ~= nil then
@@ -558,17 +626,13 @@ local function beginServer()
 		workerLog("acceptClient socket=" .. tostring(accepted))
 		client = accepted
 		clientBuffer = ""
-		server:close()
-		server = nil
 		client:add("received", function()
 			workerLog("socket received callback socket=" .. tostring(client))
 		end)
 		client:add("error", function(errValue)
 			workerLog("socket error callback socket=" .. tostring(client) .. " err=" .. tostring(errValue))
-			if client ~= nil then
-				client:close()
-				client = nil
-				clientBuffer = ""
+			if errValue ~= socket.ERRORS.AGAIN then
+				closeClient()
 			end
 		end)
 	end)
@@ -576,13 +640,19 @@ local function beginServer()
 	workerLog("server ready")
 end
 
-local function closeClient()
+closeClient = function()
+	local hadActiveWorker = worker ~= nil
 	if client ~= nil then
 		workerLog("closeClient socket=" .. tostring(client))
 		client:close()
 	end
 	client = nil
 	clientBuffer = ""
+	if hadActiveWorker then
+		workerLog("closeClient clearing active worker due to client disconnect")
+		worker = nil
+		emu:setKeys(0)
+	end
 end
 
 local function sendResult(fields)
@@ -601,11 +671,11 @@ end
 local function readPartyPokemon(gameId, slot)
 	local profile = PROFILES[gameId]
 	if not profile then
-		error("Unsupported game_id " .. gameId)
+		raiseError("Unsupported game_id " .. gameId)
 	end
 	local partyCount = emu:read8(profile.partyCountAddress)
 	if partyCount < slot then
-		error("Party slot " .. slot .. " is unavailable; current party count is " .. partyCount .. ".")
+		raiseError("Party slot " .. slot .. " is unavailable; current party count is " .. partyCount .. ".")
 	end
 
 	local address = profile.partyAddress + (slot - 1) * PARTY_MON_SIZE
@@ -643,7 +713,7 @@ local function initializeWorker(payload)
 	local jitterFrames = tonumber(payload.jitter_frames) or 0
 	local softResetIncludesMenuSequence = payload.soft_reset_includes_menu_sequence == "1"
 	if softResetIncludesMenuSequence and payload.game_id ~= "pokemon_firered_us" then
-		error(
+		raiseError(
 			"soft_reset action with menu sequence is currently implemented only for pokemon_firered_us."
 		)
 	end
@@ -1065,14 +1135,21 @@ local function receiveCommand()
 end
 
 local function onFrame()
-	if server == nil and client == nil then
+	if server == nil then
+		if client ~= nil then
+			workerLog("server missing while client is attached; closing stale client before rebind")
+			closeClient()
+		end
 		beginServer()
 	end
 	if client ~= nil then
 		local ok, receiveErr = pcall(receiveCommand)
 		if not ok then
 			workerLog("receiveCommand exception=" .. tostring(receiveErr))
-			closeClient()
+			sendResult({
+				"status=error",
+				"message=receiveCommand exception: " .. string.gsub(tostring(receiveErr), "[\t\r\n]", " "),
+			})
 		end
 	end
 	local ok, frameErr = pcall(processWorkerFrame)

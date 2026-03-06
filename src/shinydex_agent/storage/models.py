@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +20,9 @@ class RunRecord:
     attempt_rate_per_min: float
     distinct_pid_count: int
     duplicate_pid_count: int
+    high_level_recoveries_total: int
+    progress_stalls_total: int
+    emulator_disconnects_total: int
     summary_path: Path
     report_path: Path
 

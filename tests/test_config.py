@@ -1,4 +1,4 @@
-from pathlib import Path
+﻿from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
 import unittest
@@ -91,3 +91,7 @@ class ConfigTests(unittest.TestCase):
     def test_runtime_limit_hours_must_be_positive(self) -> None:
         with self.assertRaises(ValueError):
             PolicyConfig(runtime_limit_hours=0)
+
+    def test_progress_stall_timeout_seconds_must_be_positive(self) -> None:
+        with self.assertRaises(ValueError):
+            PolicyConfig(progress_stall_timeout_seconds=0)

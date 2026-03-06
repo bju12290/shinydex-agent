@@ -59,6 +59,19 @@ Do not reintroduce the removed Python attempt executor.
 - Python talks to the Lua worker over a separate local socket for attempt execution.
 - The Lua worker protocol is a custom local socket protocol, not HTTP.
 
+### Timing architecture for repeatable sequences
+
+This timing pattern is the default for all supported games and methods that need repeatable menu/intro/navigation progression.
+
+- Use **state-driven checkpoints** to gate each progression phase.
+  - Prefer runtime truth signals such as callback pointers, active task functions, and task state fields.
+- Use **`tap_until`** to drive progression from one checkpoint to the next.
+  - This tolerates swallowed inputs and timing variance while staying deterministic at the phase level.
+- Avoid fixed frame waits as the primary mechanism for sequence progression.
+  - Fixed waits are only acceptable as bounded fallback/padding where no stable state checkpoint exists.
+- Do not model these sequences as Python timing logic.
+  - Sequence timing/progression remains Lua-owned.
+
 ### Config-first
 
 - Config is the source of intent.
@@ -128,14 +141,14 @@ For `soft_reset_starter`, config actions are passed to Lua and interpreted there
 
 Important ordering rule:
 - `soft_reset` expands in place inside Lua
-- for `pokemon_firered_us`, the built-in soft-reset menu sequence is now state-driven via Lua
-  `wait_until` checkpoints, not fixed frame waits
+- built-in menu sequences should follow state-driven checkpoint progression with `tap_until`
+  between checkpoints, not fixed frame waits
 
 Practical order for an attempt:
 - configured actions in order
 - if a `soft_reset` action appears:
   - reset
-  - built-in menu sequence if enabled
+  - built-in state-driven + `tap_until` menu sequence if enabled
   - jitter wait
 - remaining configured actions
 - auto-advance until party data is ready, if enabled

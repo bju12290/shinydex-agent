@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from typing import Any
 
@@ -54,6 +54,9 @@ def render_run_report(summary: dict[str, Any]) -> str:
         f"- Attempt failure rate: {summary.get('attempt_failure_rate', 0.0)}",
         f"- Recoveries total: {summary.get('recoveries_total', 0)}",
         f"- Max consecutive failed attempts: {summary.get('consecutive_failed_attempts_max', 0)}",
+        f"- High-level recoveries total: {summary.get('high_level_recoveries_total', 0)}",
+        f"- Progress stalls total: {summary.get('progress_stalls_total', 0)}",
+        f"- Emulator disconnects total: {summary.get('emulator_disconnects_total', 0)}",
         f"- Shiny found: {summary['shiny_found']}",
         f"- Jitter range: {summary.get('jitter_frames_min', 0)}-{summary.get('jitter_frames_max', 0)} frames",
         f"- Distinct PIDs: {summary.get('distinct_pid_count', 0)}",
@@ -62,6 +65,8 @@ def render_run_report(summary: dict[str, Any]) -> str:
     if summary.get("runtime_limit_hours") is not None:
         lines.append(f"- Runtime limit hours: {summary['runtime_limit_hours']}")
     lines.append(f"- Attempt failure recovery limit: {summary.get('attempt_failure_recovery_limit', 0)}")
+    lines.append(f"- Progress stall timeout seconds: {summary.get('progress_stall_timeout_seconds', 0)}")
+    lines.append(f"- High-level recovery limit: {summary.get('high_level_recovery_limit', 0)}")
     if summary.get("error_message"):
         lines.append(f"- Error: {summary['error_message']}")
     if summary.get("target_label"):
@@ -101,6 +106,21 @@ def render_run_report(summary: dict[str, Any]) -> str:
             lines.append(f"- Artifact path: {last_failed_attempt['artifact_path']}")
         if last_failed_attempt.get("last_successful_artifact_path"):
             lines.append(f"- Last successful artifact path: {last_failed_attempt['last_successful_artifact_path']}")
+    if summary.get("last_high_level_failure"):
+        last_high_level_failure = summary["last_high_level_failure"]
+        lines.extend(
+            [
+                "",
+                "## Last High-Level Failure",
+                "",
+                f"- Reason: {last_high_level_failure['reason']}",
+                f"- Recovery count: {last_high_level_failure['recovery_count']}",
+            ]
+        )
+        if last_high_level_failure.get("artifact_path"):
+            lines.append(f"- Artifact path: {last_high_level_failure['artifact_path']}")
+        if last_high_level_failure.get("diagnostic_path"):
+            lines.append(f"- Diagnostic path: {last_high_level_failure['diagnostic_path']}")
     if summary.get("shiny_attempt"):
         shiny_attempt = summary["shiny_attempt"]
         lines.extend(

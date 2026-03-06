@@ -29,6 +29,7 @@ This design doc intentionally mirrors the structure of the CUDA agent design doc
 6. **Config-first:** targets/methods defined via config files, not hardcoded loops.
 7. **Capability gating:** LLM/planning is optional and only used at the correct layer (macro decisions, not frame-level control).
 8. **Lua owns attempt timing:** for Lua-backed methods, Lua is the single source of truth for per-attempt execution order and frame timing; Python handles orchestration, artifacts, and reporting.
+9. **State-gated repeatable sequences:** for repeatable intro/menu/navigation flows across supported games, gate each phase with runtime state checkpoints and progress between checkpoints with `tap_until` in Lua.
 
 ## 4. Primary user value
 
@@ -186,6 +187,7 @@ Notes:
 
 - The config should support both *savestate-first* hunting (recommended for MVP-1) and *boot-from-save* hunting later.
 - Detection can start vision-only, but memory-based detection is strongly preferred for reliability where available.
+- For repeatable menu/intro/navigation sequences, the default progression architecture is state checkpoint + `tap_until` loops in Lua, not fixed frame waits.
 
 ## 8. Data model (what gets stored)
 
@@ -270,6 +272,8 @@ Game-specific helpers that are higher-level than raw input:
 - `run_many()` (warmups + N attempts)
 - `verify_progress()` (avoid infinite loops)
 - `recover()` (escape menus/dialog loops)
+
+For Lua-backed repeatable sequences across games, MethodRunner scripts should implement phase progression as checkpoint -> `tap_until` -> checkpoint loops, with fixed waits used only as bounded fallback padding when no stable state signal exists.
 
 ## 10. Reporting
 
