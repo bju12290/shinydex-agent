@@ -3,8 +3,8 @@ from tempfile import TemporaryDirectory
 import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC = REPO_ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
@@ -14,6 +14,13 @@ from shinydex_agent.config.models import InputActionConfig, PolicyConfig, SoftRe
 
 
 class ConfigTests(unittest.TestCase):
+    def test_firered_soft_reset_preset_loads(self) -> None:
+        config = load_config(REPO_ROOT / "presets/gen3/firered_soft_reset.yaml")
+
+        self.assertEqual(config.project.game_id, "pokemon_firered_us")
+        self.assertEqual(config.method.kind, "soft_reset_starter")
+        self.assertEqual(config.policy.runtime_limit_hours, 12.0)
+
     def test_default_config_round_trip(self) -> None:
         with TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "agent.yaml"

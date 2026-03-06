@@ -100,6 +100,21 @@ The command prints the rendered comparison to stdout (no file written).
 
 ## 2026-03-06
 
+**Status:** CT-5 completed in `preset-validation-test`.
+
+**Just finished:**
+- Added preset validation test in `tests/test_config.py`:
+  - loads `REPO_ROOT / "presets/gen3/firered_soft_reset.yaml"`
+  - asserts `project.game_id == "pokemon_firered_us"`
+  - asserts `method.kind == "soft_reset_starter"`
+  - asserts `policy.runtime_limit_hours == 12.0`
+- Added `REPO_ROOT = Path(__file__).resolve().parents[1]` in test module for preset path resolution.
+- Verification: `..\.venv\Scripts\python.exe -m pytest tests\test_config.py -q` -> `16 passed`.
+
+---
+
+## 2026-03-06
+
 **Status:** Completed CT-4 in `worktrees/orchestrator`.
 
 **Just finished:**
