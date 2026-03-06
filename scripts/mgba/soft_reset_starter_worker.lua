@@ -33,8 +33,8 @@ local PROFILES = {
 
 local RUNTIME_PROFILES = {
 	pokemon_firered_us = {
-		gMainHint = 0x030022C0,
-		gTasksHint = 0x03005E00,
+		gMainHint = 0x030030F0,
+		gTasksHint = 0x03005090,
 		iwramStart = 0x03000000,
 		iwramEnd = 0x03008000,
 		taskCount = 16,
@@ -290,6 +290,8 @@ local function readRuntimeSnapshot(gameId)
 			table.insert(snapshot.activeTasks, {
 				slot = taskIndex,
 				func = normalizePointer(emu:read32(taskAddress)),
+				data0 = emu:read16(taskAddress + 8),
+				data1 = emu:read16(taskAddress + 10),
 			})
 		end
 	end
@@ -302,7 +304,12 @@ local function runtimeSnapshotKey(snapshot)
 	end
 	local taskParts = {}
 	for _, task in ipairs(snapshot.activeTasks) do
-		table.insert(taskParts, tostring(task.slot) .. ":" .. formatHex(task.func))
+		table.insert(
+			taskParts,
+			tostring(task.slot) ..
+			":" .. formatHex(task.func) ..
+			"(d0=" .. tostring(task.data0) .. ",d1=" .. tostring(task.data1) .. ")"
+		)
 	end
 	return formatHex(snapshot.callback2) .. "|" .. table.concat(taskParts, ",")
 end
@@ -330,7 +337,12 @@ local function maybeLogRuntimeSnapshot()
 	worker.lastRuntimeSnapshotKey = key
 	local taskParts = {}
 	for _, task in ipairs(snapshot.activeTasks) do
-		table.insert(taskParts, tostring(task.slot) .. ":" .. formatHex(task.func))
+		table.insert(
+			taskParts,
+			tostring(task.slot) ..
+			":" .. formatHex(task.func) ..
+			"(d0=" .. tostring(task.data0) .. ",d1=" .. tostring(task.data1) .. ")"
+		)
 	end
 	debugLog(
 		"frame=" .. tostring(emu:currentFrame()) ..
@@ -408,8 +420,10 @@ local function appendTapUntilAction(target, checkpoint, button, durationFrames, 
 end
 
 local function appendFireRedMenuSequence(target)
-	appendAction(target, "wait", "", {}, 180, 1)   -- skip copyright/logo screens (~3s)
-	appendTapUntilAction(target, "firered_overworld_ready", "A", 1620, 8)  -- faster taps
+	-- Drive each transition by state, while tolerating swallowed inputs during startup.
+	appendTapUntilAction(target, "firered_title_input_ready", "A", 3600, 8)
+	appendTapUntilAction(target, "firered_main_menu_input_ready", "A", 1200, 8)
+	appendTapUntilAction(target, "firered_overworld_ready", "A", 2400, 8)
 	appendAction(target, "tap", "B", {}, 2, 1)
 end
 
@@ -495,6 +509,15 @@ local function isCheckpointSatisfied(checkpoint)
 		end
 		return false
 	end
+	local function findActiveTask(snapshot, expectedTask)
+		local normalizedTask = normalizePointer(expectedTask)
+		for _, task in ipairs(snapshot.activeTasks) do
+			if task.func == normalizedTask then
+				return task
+			end
+		end
+		return nil
+	end
 	if checkpoint == "party_slot_ready" then
 		local profile = PROFILES[worker.gameId]
 		if not profile then
@@ -502,6 +525,55 @@ local function isCheckpointSatisfied(checkpoint)
 		end
 		local partyCount = emu:read8(profile.partyCountAddress)
 		return partyCount >= worker.partySlot
+	end
+	if checkpoint == "firered_intro_input_ready" then
+		local snapshot = readRuntimeSnapshot(worker.gameId)
+		if snapshot == nil then
+			return false
+		end
+		if snapshot.callback2 ~= normalizePointer(0x080EC9E8) then
+			return false
+		end
+		local introTask = findActiveTask(snapshot, 0x080ECAC4)
+		if introTask ~= nil then
+			return true
+		end
+		-- Fallback for revision/probe drift: callback gate still allows progression.
+		return true
+	end
+	if checkpoint == "firered_soft_reset_copyright_ready" then
+		-- Backward-compatible alias.
+		return isCheckpointSatisfied("firered_intro_input_ready")
+	end
+	if checkpoint == "firered_title_input_ready" then
+		local snapshot = readRuntimeSnapshot(worker.gameId)
+		if snapshot == nil then
+			return false
+		end
+		if snapshot.callback2 ~= normalizePointer(0x08078BB0) then
+			return false
+		end
+		local titleTask = findActiveTask(snapshot, 0x08078C38)
+		if titleTask ~= nil then
+			return titleTask.data0 == 3
+		end
+		-- Fallback for revision/probe drift: callback gate still allows progression.
+		return true
+	end
+	if checkpoint == "firered_main_menu_input_ready" then
+		local snapshot = readRuntimeSnapshot(worker.gameId)
+		if snapshot == nil then
+			return false
+		end
+		if snapshot.callback2 ~= normalizePointer(0x0800C2E8) then
+			return false
+		end
+		local menuTask = findActiveTask(snapshot, 0x0800CA68)
+		if menuTask ~= nil then
+			return menuTask.data0 >= 1 and menuTask.data1 == 0
+		end
+		-- Fallback for revision/probe drift: callback gate still allows progression.
+		return true
 	end
 	if checkpoint == "firered_overworld_ready" then
 		return matchesRuntimeState(0x080565C8, nil)

@@ -111,12 +111,15 @@ Only needed when you add “planner” behavior.
 - savestate load / slot management
 - memory reads for shiny verification
 - simple “are we in battle/menu?” checks based on memory/flags
+- repeatable intro/menu/navigation progression using state checkpoints plus `tap_until` between checkpoints
 
 ### Keep in Python (agent brain + receipts)
 - run orchestration (attempt counters, stop conditions, restarts)
 - artifacts and reports (`summary.json`, `report.md`)
 - long-horizon planning (MVP-2/3/4)
 - integration with local LLM (optional)
+
+For supported games, do not mirror repeatable sequence timing in Python. Keep sequence progression Lua-owned and state-driven with `tap_until`.
 
 
 ## Minimal “MVP-1 stack checklist”
