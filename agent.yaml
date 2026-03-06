@@ -56,7 +56,7 @@ method:
   #   duration_frames: 240
   jitter_frames_min: 0
   jitter_frames_max: 30
-  auto_advance_until_party: false
+  auto_advance_until_party: true
   party_ready_tap_interval_frames: 8
   party_ready_timeout_frames: 600
   capture_first_attempt: true

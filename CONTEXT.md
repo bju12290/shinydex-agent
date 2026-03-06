@@ -130,6 +130,20 @@ The command prints the rendered comparison to stdout (no file written).
 ## Open Issues (carry forward until resolved)
 - worktrees/claude venv not set up with uv (user noted); tests run against main repo venv
 
+## 2026-03-06
+
+**Status:** Repository housekeeping update in main workspace.
+
+**Just finished:**
+- Cleaned and normalized `.gitignore` sections for Python artifacts, caches, local tooling state, and emulator/run artifacts.
+- Removed incorrect `uv.lock` ignore entry.
+- Decision recorded: `uv.lock` is intentionally tracked for this app/CLI repo to keep environments reproducible across machines and CI.
+
+**Known issues:**
+- 
+
+---
+
 ## 2026-03-05
 
 **Status:** Milestone 2/3 gap work in `worktrees/claude`.
