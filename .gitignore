@@ -1,15 +1,44 @@
+# Python cache/build artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg-info/
+src/shinydex_agent.egg-info/
+build/
+dist/
+
+# Test/tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+
+# Emulator/game assets and run artifacts
 tools/
 roms/
 states/
 saves/
 runs/
-.venv/
-__pycache__/
-.pytest_cache/
-*.pyc
+worktrees/
 *.gba
 *.gb
 *.gbc
 *.nds
 *.sav
-worktrees
+
+# Local editor/agent state
+.vscode/*
+.claude/
+.opencode/*
+!.opencode/agents/
+!.opencode/agents/review.md
+
+# Personal notes
+docs/leaving-off
