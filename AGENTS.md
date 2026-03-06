@@ -208,6 +208,8 @@ Important commands:
 - `shinydex probe`
 - `shinydex run`
 - `shinydex list`
+- `shinydex report`
+- `shinydex stop`
 - `shinydex stats`
 - `shinydex dev-restart`
 
