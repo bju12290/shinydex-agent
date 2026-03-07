@@ -14,6 +14,7 @@ Current scope:
 ## Tech Stack
 
 - Python 3.10
+- `uv` for environment sync and package management
 - Typer CLI
 - Pydantic v2 config models
 - SQLite for run metadata
@@ -226,11 +227,16 @@ Current behavior:
 - restarts them
 - loads ROM + savestate
 - opens the mGBA Scripting window
-- stops there so the user can load scripts manually
+- auto-loads a generated Lua bootstrap script built from configured Lua file paths
+- waits for mGBA-http and the Lua worker socket by default so automation can continue immediately
 
-This helper is intentionally Windows-specific and intentionally stops before automating arbitrary method-specific script loads.
+This helper is intentionally Windows-specific. Prefer CLI/script path overrides over editing the PowerShell config block when an automated agent needs a different ROM, savestate, or Lua bundle.
 
 ## Testing Guidance
+
+If environment or dependency behavior looks wrong, `uv sync --all-extras` is a valid first troubleshooting step.
+
+In git worktrees, prefer a worktree-local synced environment so CLI/module resolution points at the current worktree instead of another checkout.
 
 Use the repo virtualenv when available:
 

@@ -100,6 +100,45 @@ The command prints the rendered comparison to stdout (no file written).
 
 ## 2026-03-06
 
+**Status:** Completed dev-restart automation update in `worktrees/dev-restart-adjustments`.
+
+**Just finished:**
+- Updated `scripts/dev/restart-mgba-dev.ps1` so `shinydex dev-restart` no longer stops at manual Lua loading:
+  - resolves shared emulator assets from the main checkout when run from a sparse worktree
+  - auto-generates and loads `scripts/dev/_mgba_bootstrap.lua`
+  - auto-loads configured Lua scripts into mGBA
+  - waits for both `mGBA-http` and the Lua worker socket by default before returning
+- Hardened the live Windows automation path after real-stack testing:
+  - launches mGBA with the direct invocation path that reliably preserves ROM + savestate startup
+  - re-attaches to the real long-lived `mGBA.exe` process instead of trusting the transient launcher PID
+  - drives the Scripting window through the prompt + `Run` button instead of waiting for a file-open dialog
+  - fixes the ready-check failure caused by a PowerShell `$Host` name collision
+  - normalizes the helper success path to return exit code 0
+- Added `shinydex dev-restart` CLI overrides in `src/shinydex_agent/cli.py` for:
+  - `--rom-path`
+  - `--state-path`
+  - repeated `--lua-script`
+  - `--base-url`
+  - `--lua-worker-host`
+  - `--lua-worker-port`
+  - `--ready-timeout-seconds`
+  - `--verify-ready/--no-verify-ready`
+- Added CLI tests covering the default PowerShell invocation and override argument pass-through.
+- Updated `README.md` and `AGENTS.md` so the documented behavior matches the new automated bootstrap flow.
+- Documented that `uv sync --all-extras` is a valid first troubleshooting step for environment/dependency issues and that worktrees should prefer a local synced environment.
+
+**Verification:**
+- PowerShell parse check passed for `scripts/dev/restart-mgba-dev.ps1`.
+- `..\\..\\.venv\\Scripts\\python.exe -m pytest tests\\test_cli.py --basetemp .\\pytest_tmp_local\\base_full -q`
+  - Result: `11 passed`
+- Live stack verification passed:
+  - `python -m shinydex_agent.cli dev-restart --ready-timeout-seconds 45`
+  - `python -m shinydex_agent.cli probe --base-url http://127.0.0.1:5000 --verify-lua-worker --workspace runs --json`
+  - Result: FireRed loaded, scripting bootstrap ran, `mGBA-http` responded, and the Lua worker ping returned `ok`
+- Note: before a worktree-local `uv sync --all-extras`, the shared `.venv` may import `shinydex_agent` from another checkout.
+
+## 2026-03-06
+
 **Status:** Completed CT-6 in `worktrees/shinydex-init-preset`.
 
 **Just finished:**
