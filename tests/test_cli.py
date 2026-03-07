@@ -59,6 +59,90 @@ def test_dev_restart_invokes_powershell(monkeypatch) -> None:
     ]
 
 
+def test_dev_restart_passes_override_arguments(monkeypatch) -> None:
+    script_path = Path("C:/repo/scripts/dev/restart-mgba-dev.ps1")
+    monkeypatch.setattr(cli, "REPO_ROOT", Path("C:/repo"))
+    monkeypatch.setattr(cli, "DEV_RESTART_SCRIPT", script_path)
+    monkeypatch.setattr(cli.platform, "system", lambda: "Windows")
+
+    calls: list[dict[str, object]] = []
+
+    def fake_exists(self: Path) -> bool:
+        return self == script_path
+
+    def fake_run(command: list[str], cwd: Path, check: bool):
+        calls.append(
+            {
+                "command": command,
+                "cwd": cwd,
+                "check": check,
+            }
+        )
+
+        class _Result:
+            returncode = 0
+
+        return _Result()
+
+    monkeypatch.setattr(Path, "exists", fake_exists)
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+
+    result = runner.invoke(
+        cli.app,
+        [
+            "dev-restart",
+            "--rom-path",
+            "C:/roms/firered.gba",
+            "--state-path",
+            "C:/states/start.ss1",
+            "--lua-script",
+            "C:/repo/scripts/mgba/worker.lua",
+            "--lua-script",
+            "C:/repo/scripts/mgba/socket.lua",
+            "--base-url",
+            "http://127.0.0.1:5001",
+            "--lua-worker-host",
+            "127.0.0.1",
+            "--lua-worker-port",
+            "9999",
+            "--ready-timeout-seconds",
+            "45",
+            "--no-verify-ready",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert calls == [
+        {
+            "command": [
+                "powershell",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(script_path),
+                "-RomPath",
+                str(Path("C:/roms/firered.gba")),
+                "-StatePath",
+                str(Path("C:/states/start.ss1")),
+                "-LuaScriptPath",
+                str(Path("C:/repo/scripts/mgba/worker.lua")),
+                str(Path("C:/repo/scripts/mgba/socket.lua")),
+                "-BaseUrl",
+                "http://127.0.0.1:5001",
+                "-LuaWorkerHost",
+                "127.0.0.1",
+                "-LuaWorkerPort",
+                "9999",
+                "-ReadyTimeoutSeconds",
+                "45",
+                "-NoVerifyReady",
+            ],
+            "cwd": Path("C:/repo"),
+            "check": False,
+        }
+    ]
+
+
 def test_status_reports_active_run_from_timeline(tmp_path: Path) -> None:
     workspace = tmp_path / "runs"
     run_dir = workspace / "20260304T010203Z-abc12345"

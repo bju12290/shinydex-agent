@@ -9,38 +9,124 @@ This utility:
   2. Relaunches mGBA-http.
   3. Launches mGBA with a configured ROM and savestate.
   4. Opens the mGBA scripting UI.
-  5. Stops so you can load scripts manually from there.
+  5. Auto-loads a generated Lua bootstrap file that `dofile(...)`s the configured scripts.
+  6. Optionally waits for the HTTP bridge and Lua worker socket to become reachable.
 
-mGBA supports loading a savestate on startup via `--savestate`, but Lua script
-loading is still a GUI action, so this helper stops at the Scripting window
-instead of trying to automate every method-specific script selection path.
+When run from a sparse git worktree, emulator assets are resolved from the shared main
+checkout while Lua scripts are loaded from the current worktree so automation uses the
+code you are actively editing.
 #>
+
+param(
+    [string]$RomPath,
+    [string]$StatePath,
+    [string[]]$LuaScriptPath,
+    [string]$BaseUrl,
+    [string]$LuaWorkerHost,
+    [int]$LuaWorkerPort,
+    [int]$ReadyTimeoutSeconds,
+    [switch]$NoVerifyReady
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$RepoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+function Get-WorktreeRoot {
+    return (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent)
+}
+
+function Get-SharedRepoRoot {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$WorktreeRoot
+    )
+
+    if (Test-Path -LiteralPath (Join-Path $WorktreeRoot "tools")) {
+        return $WorktreeRoot
+    }
+
+    $gitMarker = Join-Path $WorktreeRoot ".git"
+    if (-not (Test-Path -LiteralPath $gitMarker)) {
+        return $WorktreeRoot
+    }
+
+    $gitInfo = Get-Content -LiteralPath $gitMarker -Raw
+    if ($gitInfo -notmatch "gitdir:\s*(.+)") {
+        return $WorktreeRoot
+    }
+
+    $gitDir = $Matches[1].Trim()
+    if (-not [System.IO.Path]::IsPathRooted($gitDir)) {
+        $gitDir = Join-Path $WorktreeRoot $gitDir
+    }
+
+    $gitDir = [System.IO.Path]::GetFullPath($gitDir)
+    $worktreesDir = Split-Path $gitDir -Parent
+    $commonGitDir = Split-Path $worktreesDir -Parent
+    $candidateRoot = Split-Path $commonGitDir -Parent
+
+    if ($candidateRoot -and (Test-Path -LiteralPath (Join-Path $candidateRoot "tools"))) {
+        return $candidateRoot
+    }
+
+    return $WorktreeRoot
+}
+
+$WorktreeRoot = Get-WorktreeRoot
+$SharedRepoRoot = Get-SharedRepoRoot -WorktreeRoot $WorktreeRoot
 
 # Dev config.
 $Config = @{
-    MgbaExe                    = Join-Path $RepoRoot "tools\mgba\mGBA.exe"
-    MgbaHttpExe                = Join-Path $RepoRoot "tools\mgba-http\mGBA-http-0.8.1-win-x64-self-contained.exe"
-    RomPath                    = Join-Path $RepoRoot "roms\Pokemon - FireRed Version.gba"
-    StatePath                  = Join-Path $RepoRoot "states\gen3\firered\starter_before_pick_#3.ss1"
-    LuaScriptPaths             = @(
-        (Join-Path $RepoRoot "scripts\mgba\soft_reset_starter_worker.lua"),
-        (Join-Path $RepoRoot "scripts\mgba\mGBASocketServer.lua")
+    MgbaExe                         = Join-Path $SharedRepoRoot "tools\mgba\mGBA.exe"
+    MgbaHttpExe                     = Join-Path $SharedRepoRoot "tools\mgba-http\mGBA-http-0.8.1-win-x64-self-contained.exe"
+    RomPath                         = Join-Path $SharedRepoRoot "roms\Pokemon - FireRed Version.gba"
+    StatePath                       = Join-Path $SharedRepoRoot "states\gen3\firered\starter_before_pick_#3.ss1"
+    LuaScriptPaths                  = @(
+        (Join-Path $WorktreeRoot "scripts\mgba\soft_reset_starter_worker.lua"),
+        (Join-Path $WorktreeRoot "scripts\mgba\mGBASocketServer.lua")
     )
-    BaseUrl                    = "http://127.0.0.1:5000"
-    LuaWorkerHost              = "127.0.0.1"
-    LuaWorkerPort              = 8765
-    ProcessExitTimeoutSeconds  = 10
-    MainWindowTimeoutSeconds   = 15
-    ScriptingWindowTimeoutSeconds = 10
-    ToolsMenuItemName          = "Tools"
-    ScriptingMenuItemName      = "Scripting..."
-    ScriptingWindowTitleRegex  = "Scripting"
-    DialogDelayMilliseconds    = 500
+    BootstrapPath                   = Join-Path $WorktreeRoot "scripts\dev\_mgba_bootstrap.lua"
+    BaseUrl                         = "http://127.0.0.1:5000"
+    LuaWorkerHost                   = "127.0.0.1"
+    LuaWorkerPort                   = 8765
+    ProcessExitTimeoutSeconds       = 10
+    ProcessStartTimeoutSeconds      = 15
+    MainWindowTimeoutSeconds        = 15
+    PostLaunchSettleMilliseconds    = 5000
+    ScriptingWindowTimeoutSeconds   = 10
+    OpenDialogTimeoutSeconds        = 10
+    ReadyTimeoutSeconds             = 20
+    ToolsMenuItemName               = "Tools"
+    ScriptingMenuItemName           = "Scripting..."
+    ScriptingWindowTitleRegex       = "Scripting"
+    ScriptingPromptAutomationId     = "QGBA__ScriptingView.centralwidget.splitter.verticalLayoutWidget.prompt"
+    ScriptingRunButtonName          = "Run"
+    OpenDialogTitleRegex            = "Open|Select|Choose|Run Script|Load Script"
+    LoadScriptControlNames          = @("Run script...", "Run Script...", "Load script...", "Load Script...", "Open...", "Browse...")
+    DialogDelayMilliseconds         = 500
+    FileDialogDelayMilliseconds     = 500
+}
+
+if ($PSBoundParameters.ContainsKey("RomPath")) {
+    $Config.RomPath = $RomPath
+}
+if ($PSBoundParameters.ContainsKey("StatePath")) {
+    $Config.StatePath = $StatePath
+}
+if ($PSBoundParameters.ContainsKey("LuaScriptPath")) {
+    $Config.LuaScriptPaths = @($LuaScriptPath)
+}
+if ($PSBoundParameters.ContainsKey("BaseUrl")) {
+    $Config.BaseUrl = $BaseUrl
+}
+if ($PSBoundParameters.ContainsKey("LuaWorkerHost")) {
+    $Config.LuaWorkerHost = $LuaWorkerHost
+}
+if ($PSBoundParameters.ContainsKey("LuaWorkerPort")) {
+    $Config.LuaWorkerPort = $LuaWorkerPort
+}
+if ($PSBoundParameters.ContainsKey("ReadyTimeoutSeconds")) {
+    $Config.ReadyTimeoutSeconds = $ReadyTimeoutSeconds
 }
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -127,15 +213,6 @@ function Resolve-RequiredPath {
     }
 
     return (Resolve-Path -LiteralPath $Path).Path
-}
-
-function Quote-Argument {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Value
-    )
-
-    return '"' + ($Value -replace '"', '\"') + '"'
 }
 
 function Get-ProcessWindows {
@@ -226,6 +303,51 @@ function Wait-ForMainWindow {
     }
 
     throw "Timed out waiting for the mGBA main window."
+}
+
+function Start-MgbaAndAttach {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$MgbaExe,
+        [Parameter(Mandatory = $true)]
+        [string[]]$Arguments,
+        [Parameter(Mandatory = $true)]
+        [int]$ProcessStartTimeoutSeconds,
+        [Parameter(Mandatory = $true)]
+        [int]$MainWindowTimeoutSeconds,
+        [Parameter(Mandatory = $true)]
+        [int]$PostLaunchSettleMilliseconds
+    )
+
+    $beforeIds = @(
+        Get-ManagedProcesses -ExecutablePaths @($MgbaExe) |
+            ForEach-Object { $_.Id }
+    )
+
+    & $MgbaExe @Arguments
+
+    $deadline = (Get-Date).AddSeconds($ProcessStartTimeoutSeconds)
+    $mgbaProcess = $null
+    while ((Get-Date) -lt $deadline) {
+        $candidates = @(
+            Get-ManagedProcesses -ExecutablePaths @($MgbaExe) |
+                Where-Object { $beforeIds -notcontains $_.Id }
+        )
+        if ($candidates.Count -gt 0) {
+            $mgbaProcess = $candidates | Sort-Object StartTime -Descending | Select-Object -First 1
+            break
+        }
+        Start-Sleep -Milliseconds 200
+    }
+
+    if ($null -eq $mgbaProcess) {
+        throw "Timed out waiting for the launched mGBA process."
+    }
+
+    Wait-ForMainWindow -Process $mgbaProcess -TimeoutSeconds $MainWindowTimeoutSeconds
+    Start-Sleep -Milliseconds $PostLaunchSettleMilliseconds
+    $mgbaProcess.Refresh()
+    return $mgbaProcess
 }
 
 function Focus-ProcessWindow {
@@ -350,6 +472,40 @@ function Find-AutomationElement {
     throw "Timed out waiting for automation element '$Name'. Found $($ControlType.ProgrammaticName): $display"
 }
 
+function Find-FirstAutomationElement {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Windows.Automation.AutomationElement]$Parent,
+        [Parameter(Mandatory = $true)]
+        [string[]]$Names,
+        [Parameter(Mandatory = $true)]
+        [System.Windows.Automation.ControlType[]]$ControlTypes,
+        [Parameter(Mandatory = $true)]
+        [int]$TimeoutSeconds
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        foreach ($controlType in $ControlTypes) {
+            $controlCondition = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                $controlType
+            )
+            $matches = $Parent.FindAll([System.Windows.Automation.TreeScope]::Descendants, $controlCondition)
+            foreach ($candidate in $matches) {
+                foreach ($name in $Names) {
+                    if ($candidate.Current.Name -eq $name) {
+                        return $candidate
+                    }
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 200
+    }
+
+    return $null
+}
+
 function Invoke-AutomationElement {
     param(
         [Parameter(Mandatory = $true)]
@@ -409,6 +565,154 @@ function Open-ScriptingWindow {
         -TitleRegex $Config.ScriptingWindowTitleRegex `
         -TimeoutSeconds $Config.ScriptingWindowTimeoutSeconds
     Focus-WindowHandle -Handle $scriptingWindow.Handle
+    return $scriptingWindow
+}
+
+function Write-LuaBootstrapScript {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$BootstrapPath,
+        [Parameter(Mandatory = $true)]
+        [string[]]$LuaScriptPaths
+    )
+
+    $lines = @("-- Auto-generated by scripts/dev/restart-mgba-dev.ps1")
+    foreach ($path in $LuaScriptPaths) {
+        $escapedPath = $path -replace "\\", "\\"
+        $lines += "dofile([[$escapedPath]])"
+    }
+
+    $bootstrapDir = Split-Path $BootstrapPath -Parent
+    New-Item -ItemType Directory -Path $bootstrapDir -Force | Out-Null
+    Set-Content -LiteralPath $BootstrapPath -Value $lines -Encoding ASCII
+    return (Resolve-Path -LiteralPath $BootstrapPath).Path
+}
+
+function Load-LuaBootstrapScript {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Diagnostics.Process]$Process,
+        [Parameter(Mandatory = $true)]
+        [hashtable]$Config,
+        [Parameter(Mandatory = $true)]
+        [string]$BootstrapPath
+    )
+
+    $scriptingWindow = Open-ScriptingWindow -Process $Process -Config $Config
+    $scriptingWindowElement = Get-AutomationElementFromHandle -Handle $scriptingWindow.Handle
+    $promptCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
+        $Config.ScriptingPromptAutomationId
+    )
+    $promptElement = $scriptingWindowElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $promptCondition)
+    if ($null -ne $promptElement) {
+        $valuePattern = $null
+        if (-not $promptElement.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
+            throw "Scripting prompt does not expose ValuePattern."
+        }
+
+        $valuePattern.SetValue(("dofile([[{0}]])" -f $BootstrapPath))
+        $runButton = Find-AutomationElement `
+            -Parent $scriptingWindowElement `
+            -Name $Config.ScriptingRunButtonName `
+            -ControlType ([System.Windows.Automation.ControlType]::Button) `
+            -TimeoutSeconds 3
+        Invoke-AutomationElement -Element $runButton
+        Focus-WindowHandle -Handle $scriptingWindow.Handle
+        return
+    }
+
+    $loadScriptElement = Find-FirstAutomationElement `
+        -Parent $scriptingWindowElement `
+        -Names $Config.LoadScriptControlNames `
+        -ControlTypes @(
+            [System.Windows.Automation.ControlType]::Button,
+            [System.Windows.Automation.ControlType]::MenuItem
+        ) `
+        -TimeoutSeconds 3
+
+    if ($null -ne $loadScriptElement) {
+        Invoke-AutomationElement -Element $loadScriptElement
+    }
+    else {
+        Send-Keys -Keys "^o" -DelayMilliseconds $Config.FileDialogDelayMilliseconds
+    }
+
+    $openDialog = Wait-ForProcessWindow `
+        -Process $Process `
+        -TitleRegex $Config.OpenDialogTitleRegex `
+        -TimeoutSeconds $Config.OpenDialogTimeoutSeconds
+    Focus-WindowHandle -Handle $openDialog.Handle
+    Send-Keys -Keys $BootstrapPath -DelayMilliseconds $Config.FileDialogDelayMilliseconds
+    Send-Keys -Keys "~" -DelayMilliseconds $Config.FileDialogDelayMilliseconds
+    Focus-WindowHandle -Handle $scriptingWindow.Handle
+}
+
+function Test-TcpEndpoint {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$EndpointHost,
+        [Parameter(Mandatory = $true)]
+        [int]$Port,
+        [Parameter(Mandatory = $true)]
+        [int]$TimeoutMilliseconds
+    )
+
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $result = $client.BeginConnect($EndpointHost, $Port, $null, $null)
+        if (-not $result.AsyncWaitHandle.WaitOne($TimeoutMilliseconds, $false)) {
+            return $false
+        }
+
+        $client.EndConnect($result)
+        return $client.Connected
+    }
+    catch {
+        return $false
+    }
+    finally {
+        $client.Dispose()
+    }
+}
+
+function Get-PortFromBaseUrl {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$BaseUrl
+    )
+
+    $uri = [System.Uri]$BaseUrl
+    if ($uri.IsDefaultPort) {
+        if ($uri.Scheme -eq "https") {
+            return 443
+        }
+        return 80
+    }
+
+    return $uri.Port
+}
+
+function Wait-ForReadyEndpoints {
+    param(
+        [Parameter(Mandatory = $true)]
+        [hashtable]$Config
+    )
+
+    $baseUri = [System.Uri]$Config.BaseUrl
+    $httpPort = Get-PortFromBaseUrl -BaseUrl $Config.BaseUrl
+    $deadline = (Get-Date).AddSeconds($Config.ReadyTimeoutSeconds)
+
+    while ((Get-Date) -lt $deadline) {
+        $httpReady = Test-TcpEndpoint -EndpointHost $baseUri.Host -Port $httpPort -TimeoutMilliseconds 300
+        $luaReady = Test-TcpEndpoint -EndpointHost $Config.LuaWorkerHost -Port $Config.LuaWorkerPort -TimeoutMilliseconds 300
+        if ($httpReady -and $luaReady) {
+            return
+        }
+        Start-Sleep -Milliseconds 250
+    }
+
+    throw "Timed out waiting for ready endpoints at $($Config.BaseUrl) and $($Config.LuaWorkerHost):$($Config.LuaWorkerPort)."
 }
 
 $mgbaExe = Resolve-RequiredPath -Path $Config.MgbaExe -Label "mGBA executable"
@@ -416,6 +720,7 @@ $mgbaHttpExe = Resolve-RequiredPath -Path $Config.MgbaHttpExe -Label "mGBA-http 
 $romPath = Resolve-RequiredPath -Path $Config.RomPath -Label "ROM path"
 $statePath = Resolve-RequiredPath -Path $Config.StatePath -Label "Savestate path"
 $luaScriptPaths = @($Config.LuaScriptPaths | ForEach-Object { Resolve-RequiredPath -Path $_ -Label "Lua script" })
+$bootstrapPath = Write-LuaBootstrapScript -BootstrapPath $Config.BootstrapPath -LuaScriptPaths $luaScriptPaths
 
 $managedPaths = @($mgbaExe, $mgbaHttpExe)
 
@@ -425,18 +730,32 @@ Write-Host "Starting mGBA-http..."
 $mgbaHttpProcess = Start-Process -FilePath $mgbaHttpExe -WorkingDirectory (Split-Path $mgbaHttpExe -Parent) -PassThru
 
 Write-Host "Starting mGBA..."
-$mgbaArguments = "-t $(Quote-Argument -Value $statePath) $(Quote-Argument -Value $romPath)"
-$mgbaProcess = Start-Process `
-    -FilePath $mgbaExe `
-    -WorkingDirectory (Split-Path $mgbaExe -Parent) `
-    -ArgumentList $mgbaArguments `
-    -PassThru
+$mgbaArguments = @("-t", $statePath, $romPath)
+$mgbaProcess = Start-MgbaAndAttach `
+    -MgbaExe $mgbaExe `
+    -Arguments $mgbaArguments `
+    -ProcessStartTimeoutSeconds $Config.ProcessStartTimeoutSeconds `
+    -MainWindowTimeoutSeconds $Config.MainWindowTimeoutSeconds `
+    -PostLaunchSettleMilliseconds $Config.PostLaunchSettleMilliseconds
+Load-LuaBootstrapScript -Process $mgbaProcess -Config $Config -BootstrapPath $bootstrapPath
 
-Wait-ForMainWindow -Process $mgbaProcess -TimeoutSeconds $Config.MainWindowTimeoutSeconds
-Open-ScriptingWindow -Process $mgbaProcess -Config $Config
+if (-not $NoVerifyReady) {
+    Wait-ForReadyEndpoints -Config $Config
+}
 
 Write-Host ""
 Write-Host ("mGBA PID: {0}" -f $mgbaProcess.Id)
 Write-Host ("mGBA-http PID: {0}" -f $mgbaHttpProcess.Id)
+Write-Host ("Shared asset root: {0}" -f $SharedRepoRoot)
+Write-Host ("Worktree root: {0}" -f $WorktreeRoot)
 Write-Host ("Savestate loaded: {0}" -f $statePath)
-Write-Host "Scripting window opened."
+Write-Host ("Lua bootstrap loaded: {0}" -f $bootstrapPath)
+Write-Host ("Lua scripts loaded: {0}" -f ($luaScriptPaths -join ", "))
+if ($NoVerifyReady) {
+    Write-Host "Ready verification skipped."
+}
+else {
+    Write-Host ("Ready endpoints: {0}, {1}:{2}" -f $Config.BaseUrl, $Config.LuaWorkerHost, $Config.LuaWorkerPort)
+}
+
+exit 0
