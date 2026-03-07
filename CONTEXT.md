@@ -100,6 +100,31 @@ The command prints the rendered comparison to stdout (no file written).
 
 ## 2026-03-06
 
+**Status:** Completed CT-6 in `worktrees/shinydex-init-preset`.
+
+**Just finished:**
+- Added `shinydex compare <run_id_a> <run_id_b>` in `src/shinydex_agent/cli.py` with:
+  - two positional run IDs
+  - `--workspace` option (default `runs`)
+  - `--json` output as `{"run_a": ..., "run_b": ..., "delta": ...}`
+- Added `render_compare_report(summary_a, summary_b)` in `src/shinydex_agent/core/reporting.py`:
+  - side-by-side table for `status`, `attempts_total`, `attempts_succeeded_total`,
+    `failed_attempts_total`, `attempt_failure_rate`, `attempt_rate_per_min`,
+    `runtime_seconds`, `shiny_found`, `distinct_pid_count`, `duplicate_pid_count`
+  - includes per-row delta column.
+- Added tests:
+  - `tests/test_cli.py::test_compare_renders_two_run_ids`
+  - `tests/test_reporting.py::ReportingTests::test_render_compare_report_includes_delta_table`
+
+**Verification:**
+- Attempted:
+  - `.venv\Scripts\python.exe -m pytest tests\test_reporting.py tests\test_cli.py -q`
+  - `.venv\Scripts\python.exe -m pytest tests\test_reporting.py::ReportingTests::test_render_compare_report_includes_delta_table tests\test_cli.py::test_compare_renders_two_run_ids --basetemp .\pytest_tmp_local\base -q`
+- Result:
+  - CT-6 tests execute, but pytest is not clean in this sandbox due temp/cache permission errors (`WinError 5` on tmp/cache paths).
+
+## 2026-03-06
+
 **Status:** CT-5 completed in `preset-validation-test`.
 
 **Just finished:**
