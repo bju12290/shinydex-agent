@@ -1,11 +1,14 @@
 # ShinyDex Agent - Design Document
 
+## Resources
+  - https://excalidraw.com/
+
 ## 1. Purpose
 Build a reusable, service-grade *autonomous emulator agent* for Pokémon shiny hunting. The system should provide developer value without requiring “AI magic”: it runs repeatable hunting loops (boot -> load state -> navigate/execute method -> detect outcome -> store -> report), and later can add an agent loop (plan -> act -> verify -> recover -> continue) to pursue an overarching goal: complete a “shinydex” for the chosen game, limited to what is obtainable in that ROM/version.
 
 Implementation direction:
 
-- Initial product focus is **one emulator + one game generation** (recommended: Gen 3) to keep interfaces stable.
+- Initial product focus is **one emulator + one game generation** (fire red ) to keep interfaces stable.
 - The orchestration model should remain generic enough to support additional ROMs, emulators, and hunting methods later.
 - Game-specific behavior should live in adapters, presets, templates, and “method scripts” rather than a game-specific core.
 
@@ -23,7 +26,7 @@ This design doc intentionally mirrors the structure of the CUDA agent design doc
 
 1. **Automation first, intelligence second:** useful even with zero LLM.
 2. **Receipt-driven:** every claim backed by logs, metrics, and artifacts (frames, memory snapshots, run outputs).
-3. **Determinism where possible:** rely on savestates, repeatable scripts, and explicit timing controls.
+3. **Determinism where possible:** Rely on repeatable scripts and explicit timing controls.
 4. **Safe by default:** avoid irreversible actions unless configured (saving, releasing, overwriting save files).
 5. **Modular adapters:** emulator and game integration via thin interfaces.
 6. **Config-first:** targets/methods defined via config files, not hardcoded loops.
