@@ -13,7 +13,7 @@ import typer
 from shinydex_agent.config.defaults import build_default_config, render_default_config_yaml
 from shinydex_agent.config.load import load_config
 from shinydex_agent.core.orchestrator import Orchestrator
-from shinydex_agent.core.reporting import render_run_report, write_probe_report
+from shinydex_agent.core.reporting import render_compare_report, render_run_report, write_probe_report
 from shinydex_agent.core.run_context import RunContext
 from shinydex_agent.core.status import read_status
 from shinydex_agent.core.timeline import TimelineEvent, append_timeline_event
@@ -77,6 +77,36 @@ def _print_status_snapshot(snapshot: dict, *, json_output: bool) -> None:
     typer.echo(f"Artifacts: {snapshot['artifacts_dir']}")
     typer.echo(f"Summary: {snapshot['summary_path']}")
     typer.echo(f"Report: {snapshot['report_path']}")
+
+
+def _build_compare_delta(summary_a: dict, summary_b: dict) -> dict:
+    metric_keys = [
+        "status",
+        "attempts_total",
+        "attempts_succeeded_total",
+        "failed_attempts_total",
+        "attempt_failure_rate",
+        "attempt_rate_per_min",
+        "runtime_seconds",
+        "shiny_found",
+        "distinct_pid_count",
+        "duplicate_pid_count",
+    ]
+    delta: dict[str, object] = {}
+    for key in metric_keys:
+        value_a = summary_a.get(key)
+        value_b = summary_b.get(key)
+        if isinstance(value_a, bool) and isinstance(value_b, bool):
+            delta[key] = {"from": value_a, "to": value_b, "changed": value_a != value_b}
+            continue
+        if isinstance(value_a, str) and isinstance(value_b, str):
+            delta[key] = {"from": value_a, "to": value_b, "changed": value_a != value_b}
+            continue
+        if isinstance(value_a, (int, float)) and isinstance(value_b, (int, float)):
+            delta[key] = round(float(value_b) - float(value_a), 4)
+            continue
+        delta[key] = {"from": value_a, "to": value_b}
+    return delta
 
 
 @app.command()
@@ -253,6 +283,43 @@ def report(
         return
 
     typer.echo(f"Report written to {report_path}")
+
+
+@app.command()
+def compare(
+    run_id_a: str = typer.Argument(..., help="First run ID to compare."),
+    run_id_b: str = typer.Argument(..., help="Second run ID to compare."),
+    workspace: Path = typer.Option(Path("runs"), help="Root folder for run artifacts."),
+    json_output: bool = typer.Option(False, "--json", help="Print comparison as JSON."),
+) -> None:
+    """Compare two past runs using their summary.json files."""
+
+    summary_path_a = workspace / run_id_a / "summary.json"
+    summary_path_b = workspace / run_id_b / "summary.json"
+    if not summary_path_a.exists():
+        typer.echo(f"No summary found for run {run_id_a} at {summary_path_a}", err=True)
+        raise typer.Exit(code=1)
+    if not summary_path_b.exists():
+        typer.echo(f"No summary found for run {run_id_b} at {summary_path_b}", err=True)
+        raise typer.Exit(code=1)
+
+    summary_a = json.loads(summary_path_a.read_text(encoding="utf-8"))
+    summary_b = json.loads(summary_path_b.read_text(encoding="utf-8"))
+
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "run_a": summary_a,
+                    "run_b": summary_b,
+                    "delta": _build_compare_delta(summary_a, summary_b),
+                },
+                indent=2,
+            )
+        )
+        return
+
+    typer.echo(render_compare_report(summary_a, summary_b))
 
 
 @app.command()

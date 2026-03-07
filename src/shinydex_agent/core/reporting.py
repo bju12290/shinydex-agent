@@ -138,6 +138,47 @@ def render_run_report(summary: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_compare_report(summary_a: dict[str, Any], summary_b: dict[str, Any]) -> str:
+    metric_keys = [
+        "status",
+        "attempts_total",
+        "attempts_succeeded_total",
+        "failed_attempts_total",
+        "attempt_failure_rate",
+        "attempt_rate_per_min",
+        "runtime_seconds",
+        "shiny_found",
+        "distinct_pid_count",
+        "duplicate_pid_count",
+    ]
+
+    run_id_a = str(summary_a.get("run_id", "run_a"))
+    run_id_b = str(summary_b.get("run_id", "run_b"))
+    lines = [
+        "# Run Comparison",
+        "",
+        f"- Run A: {run_id_a}",
+        f"- Run B: {run_id_b}",
+        "",
+        "| Metric | Run A | Run B | Delta (B-A) |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+
+    for key in metric_keys:
+        value_a = summary_a.get(key)
+        value_b = summary_b.get(key)
+        delta_text = "-"
+        if isinstance(value_a, bool) and isinstance(value_b, bool):
+            delta_text = "changed" if value_a != value_b else "same"
+        elif isinstance(value_a, str) and isinstance(value_b, str):
+            delta_text = "changed" if value_a != value_b else "same"
+        elif isinstance(value_a, (int, float)) and isinstance(value_b, (int, float)):
+            delta_text = str(round(float(value_b) - float(value_a), 4))
+        lines.append(f"| {key} | {value_a} | {value_b} | {delta_text} |")
+
+    return "\n".join(lines) + "\n"
+
+
 def write_run_report(run_context: RunContext, summary: dict[str, Any]) -> None:
     write_json(run_context.summary_path, summary)
     write_text(run_context.report_path, render_run_report(summary))

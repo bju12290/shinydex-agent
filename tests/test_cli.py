@@ -234,6 +234,60 @@ def test_report_json_output(tmp_path: Path) -> None:
     assert payload["run_id"] == "20260304T010203Z-abc12345"
 
 
+def test_compare_renders_two_run_ids(tmp_path: Path) -> None:
+    workspace = tmp_path / "runs"
+    run_a = workspace / "run-a"
+    run_b = workspace / "run-b"
+    run_a.mkdir(parents=True)
+    run_b.mkdir(parents=True)
+
+    (run_a / "summary.json").write_text(
+        json.dumps(
+            {
+                "run_id": "run-a",
+                "status": "completed",
+                "attempts_total": 10,
+                "attempts_succeeded_total": 9,
+                "failed_attempts_total": 1,
+                "attempt_failure_rate": 0.1,
+                "attempt_rate_per_min": 8.0,
+                "runtime_seconds": 75.0,
+                "shiny_found": False,
+                "distinct_pid_count": 9,
+                "duplicate_pid_count": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (run_b / "summary.json").write_text(
+        json.dumps(
+            {
+                "run_id": "run-b",
+                "status": "completed",
+                "attempts_total": 12,
+                "attempts_succeeded_total": 12,
+                "failed_attempts_total": 0,
+                "attempt_failure_rate": 0.0,
+                "attempt_rate_per_min": 9.0,
+                "runtime_seconds": 80.0,
+                "shiny_found": True,
+                "distinct_pid_count": 12,
+                "duplicate_pid_count": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(
+        cli.app,
+        ["compare", "run-a", "run-b", "--workspace", str(workspace)],
+    )
+
+    assert result.exit_code == 0
+    assert "run-a" in result.stdout
+    assert "run-b" in result.stdout
+
+
 def test_stop_writes_sentinel(tmp_path: Path) -> None:
     workspace = tmp_path / "runs"
     workspace.mkdir()
