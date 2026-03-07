@@ -8,6 +8,76 @@
 
 ---
 
+## Claude Next
+
+Ordered by dependency. Each item unblocks the next.
+
+### 1. Flee-and-continue loop *(unblocks everything below)*
+Replace hard savestate reload with in-battle flee. Full design is in the section below.
+This is the last piece needed to make `random_encounter` a legitimate hunting loop with
+real RNG variance. Without it, every attempt meets the same Pokemon.
+
+### 2. Shiny catch sequence *(Milestone 3 completion)*
+When a shiny is detected, the runner currently stops and reports — it does not catch.
+Add an optional `catch_on_shiny: true` config flag that drives a ball-throw sequence
+in Lua after the shiny flag fires. Ball selection (first usable ball in bag) and
+catch confirmation belong in Lua; Python just checks the post-catch party snapshot.
+This makes the loop self-completing: find shiny → catch → save → report.
+**Prerequisite:** flee loop (so we understand the battle action menu navigation already).
+
+### 3. Party/inventory maintenance *(Milestone 3 completion)*
+For long RE runs, the player's Pokemon will take chip damage from turns where flee fails.
+Add a `heal_strategy: pokemon_center` path: after a flee attempt exhausts `max_flee_attempts`
+and falls back to a loadstate, or when HP drops below `heal_hp_threshold`, navigate to the
+nearest Pokecenter before resuming grass walking. This is Lua-owned navigation (walk to
+center, interact, heal, walk back). Config drives the center coordinates/route.
+**Prerequisite:** flee loop (defines when heal triggers).
+
+### 4. Shinydex tracking *(Milestone 4 start)*
+Persist which shinies have been caught to a `shinydex.db` or table in `runs.db`.
+Track the obtainable shiny set per `game_id` (hardcoded list per ROM version — not AI).
+Add `shinydex status` CLI command: shows caught vs obtainable count, last caught, next target.
+This is the data foundation for the planner.
+**Prerequisite:** catch sequence (need a reliable "caught" signal to record).
+
+### 5. Rule-based planner *(Milestone 4 — accessible-pool scope only)*
+After a shiny is caught, the planner selects the next target from the pool the user can
+already reach on their save file. Rule-based: rank uncaught obtainable shinies by encounter
+rate, rarity, or user-defined priority. Write a `shinydex plan` CLI command that prints the
+recommended next target and the preset to use. LLM is optional and additive later.
+**Scope boundary:** assumes user supplies a save where targets are already accessible.
+The planner does NOT unlock new areas or progress the story — that is step 6+.
+**Prerequisite:** shinydex tracking (needs the caught/obtainable data to reason over).
+
+### 6+. Game progression agent *(Milestone 5 — major scope expansion)*
+To hunt from a fresh save or reach late-game targets, the agent needs to actually play the
+game. This is a fundamentally different problem from hunting and represents roughly as much
+work as steps 1–5 combined.
+
+**What it requires:**
+
+- **Battle controls**: expose move selection, Pokemon switching, and item use in-battle as
+  Lua-callable primitives (currently only flee and catch are planned)
+- **Overworld navigation**: walk to arbitrary map coordinates or named locations; interact
+  with NPCs; handle doors, transitions, and scripted events
+- **Battle strategy**: choose moves, manage PP, handle type matchups, switch when outmatched.
+  Rule-based logic can cover early-game; Gym Leaders likely need LLM judgment due to their
+  variety and the situational nature of move selection
+- **Story/progress tracking**: know which badges, key items, and script flags are set so the
+  planner knows what areas and targets are currently accessible
+- **Resource management**: money, ball supply, healing items — buy and restock as needed
+
+**LLM role here**: the LLM is not optional at this layer. Move selection against Gym Leaders
+requires game knowledge and situational judgment that rule-based logic cannot generalize well.
+The LLM would receive a structured battle state (active Pokemon, moves + PP, enemy species/
+moves if known, items available) and return an action. All irreversible actions (save, release,
+overwrite) remain gated behind explicit confirmation policy.
+
+**Prerequisite:** steps 1–5 complete; battle/navigation control primitives designed first
+before any LLM wiring, so the tool surface is stable before the agent layer is added.
+
+---
+
 ## 2026-03-07 (continued)
 
 **Status:** `random_encounter` method fully functional end-to-end in `worktrees/claude`.
@@ -41,7 +111,7 @@ loop:
   read enemy Pokemon (check shiny)
   if shiny → report shiny, stop
   flee_until firered_overworld_ready          # run away; retry if flee fails
-  if flee failed (fainted) → loadstate, restart loop
+  if flee failed (fainted) → soft reset, restart loop
   continue loop (walk again)
 ```
 
@@ -53,8 +123,8 @@ loop:
    whether the battle is still active after the turn resolves. If so, try to run again
    on the next available turn. Bounded retry (e.g., 5 flee attempts before giving up).
 3. **Faint fallback**: If the player's Pokemon faints (HP = 0, or overworld callback
-   never returns and a "whited out" screen is detected), do a hard `loadstate` to the
-   pre-grass savestate and restart the walk loop. This recovers any edge-case bad state.
+   never returns and a "whited out" screen is detected), do a soft reset to the
+   pre-grass save and restart the walk loop. This recovers any edge-case bad state.
 4. **No `heal_strategy` needed** for most hunts since the enemy is always level ~2–5 and
    the player's Pokemon easily survives. If HP drops below threshold (configurable),
    fall back to loadstate reload as a safety net.
