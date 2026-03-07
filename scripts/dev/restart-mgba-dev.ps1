@@ -79,7 +79,7 @@ $SharedRepoRoot = Get-SharedRepoRoot -WorktreeRoot $WorktreeRoot
 $Config = @{
     MgbaExe                         = Join-Path $SharedRepoRoot "tools\mgba\mGBA.exe"
     MgbaHttpExe                     = Join-Path $SharedRepoRoot "tools\mgba-http\mGBA-http-0.8.1-win-x64-self-contained.exe"
-    RomPath                         = Join-Path $SharedRepoRoot "roms\Pokemon - FireRed Version.gba"
+    RomPath                         = Join-Path $SharedRepoRoot "roms\pokemon_firered_us.gba"
     StatePath                       = Join-Path $SharedRepoRoot "states\gen3\firered\starter_before_pick_#3.ss1"
     LuaScriptPaths                  = @(
         (Join-Path $WorktreeRoot "scripts\mgba\soft_reset_starter_worker.lua"),
@@ -114,7 +114,9 @@ if ($PSBoundParameters.ContainsKey("StatePath")) {
     $Config.StatePath = $StatePath
 }
 if ($PSBoundParameters.ContainsKey("LuaScriptPath")) {
-    $Config.LuaScriptPaths = @($LuaScriptPath)
+    # In PowerShell -File mode, [string[]] params receive comma-separated values as
+    # a single string element rather than an array. Split on commas to handle both cases.
+    $Config.LuaScriptPaths = @($LuaScriptPath | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
 }
 if ($PSBoundParameters.ContainsKey("BaseUrl")) {
     $Config.BaseUrl = $BaseUrl
@@ -312,37 +314,15 @@ function Start-MgbaAndAttach {
         [Parameter(Mandatory = $true)]
         [string[]]$Arguments,
         [Parameter(Mandatory = $true)]
-        [int]$ProcessStartTimeoutSeconds,
-        [Parameter(Mandatory = $true)]
         [int]$MainWindowTimeoutSeconds,
         [Parameter(Mandatory = $true)]
         [int]$PostLaunchSettleMilliseconds
     )
 
-    $beforeIds = @(
-        Get-ManagedProcesses -ExecutablePaths @($MgbaExe) |
-            ForEach-Object { $_.Id }
-    )
-
-    & $MgbaExe @Arguments
-
-    $deadline = (Get-Date).AddSeconds($ProcessStartTimeoutSeconds)
-    $mgbaProcess = $null
-    while ((Get-Date) -lt $deadline) {
-        $candidates = @(
-            Get-ManagedProcesses -ExecutablePaths @($MgbaExe) |
-                Where-Object { $beforeIds -notcontains $_.Id }
-        )
-        if ($candidates.Count -gt 0) {
-            $mgbaProcess = $candidates | Sort-Object StartTime -Descending | Select-Object -First 1
-            break
-        }
-        Start-Sleep -Milliseconds 200
-    }
-
-    if ($null -eq $mgbaProcess) {
-        throw "Timed out waiting for the launched mGBA process."
-    }
+    $mgbaProcess = Start-Process `
+        -FilePath $MgbaExe `
+        -ArgumentList $Arguments `
+        -PassThru
 
     Wait-ForMainWindow -Process $mgbaProcess -TimeoutSeconds $MainWindowTimeoutSeconds
     Start-Sleep -Milliseconds $PostLaunchSettleMilliseconds
@@ -734,7 +714,6 @@ $mgbaArguments = @("-t", $statePath, $romPath)
 $mgbaProcess = Start-MgbaAndAttach `
     -MgbaExe $mgbaExe `
     -Arguments $mgbaArguments `
-    -ProcessStartTimeoutSeconds $Config.ProcessStartTimeoutSeconds `
     -MainWindowTimeoutSeconds $Config.MainWindowTimeoutSeconds `
     -PostLaunchSettleMilliseconds $Config.PostLaunchSettleMilliseconds
 Load-LuaBootstrapScript -Process $mgbaProcess -Config $Config -BootstrapPath $bootstrapPath

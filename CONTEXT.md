@@ -8,6 +8,78 @@
 
 ---
 
+## 2026-03-07 (continued)
+
+**Status:** `random_encounter` method fully functional end-to-end in `worktrees/claude`.
+
+**Just finished:**
+- Fixed `gEnemyParty` address in `random_encounter_worker.lua`:
+  - Wrong: `0x02024404` (was reading mid-player-party)
+  - Correct: `0x0202402C` (verified via live mGBA memory probe during a battle)
+  - Layout: `gEnemyParty` (6×100 bytes) immediately precedes `gPlayerParty` (`0x02024284`)
+- Verified via 3-attempt live run: Species 19 (Rattata), Level 2, valid PID/shiny_value decode
+- 72 tests passing
+
+**Pending:**
+- Commit `worktrees/claude` changes (cli.py, PS1, Lua worker address fix, agent.yaml, AGENTS.md)
+- CT-7 through CT-10 remain in Codex queue
+
+---
+
+## Design: Replace hard savestate reload with flee-and-continue loop
+
+**Why:** Current random_encounter reloads the savestate between every attempt. This resets
+the RNG seed identically each time → same Pokemon every attempt. Running away instead of
+reloading keeps the RNG advancing naturally, giving genuine randomness across attempts.
+It also avoids the mGBA loadstate overhead and produces a more realistic play pattern.
+
+**Proposed attempt loop (Lua-owned):**
+
+```
+loop:
+  walk_until firered_in_wild_battle           # walk in grass until encounter
+  read enemy Pokemon (check shiny)
+  if shiny → report shiny, stop
+  flee_until firered_overworld_ready          # run away; retry if flee fails
+  if flee failed (fainted) → loadstate, restart loop
+  continue loop (walk again)
+```
+
+**Key behaviors:**
+
+1. **Flee attempt**: On the battle turn, navigate to Run (Fight→Run or Bag→Run depending
+   on menu position). Press A. If flee succeeds, `firered_overworld_ready` fires → continue.
+2. **Failed flee**: Some Pokemon have high Speed and block escape. Detect by checking
+   whether the battle is still active after the turn resolves. If so, try to run again
+   on the next available turn. Bounded retry (e.g., 5 flee attempts before giving up).
+3. **Faint fallback**: If the player's Pokemon faints (HP = 0, or overworld callback
+   never returns and a "whited out" screen is detected), do a hard `loadstate` to the
+   pre-grass savestate and restart the walk loop. This recovers any edge-case bad state.
+4. **No `heal_strategy` needed** for most hunts since the enemy is always level ~2–5 and
+   the player's Pokemon easily survives. If HP drops below threshold (configurable),
+   fall back to loadstate reload as a safety net.
+
+**Checkpoints needed (new or verify existing):**
+- `firered_overworld_ready` — already exists, fires when overworld callback is active
+- `firered_in_wild_battle` — already exists
+- `firered_fainted` — new: detects whiteout/faint screen (likely a specific callback or
+  task function pointer; discover via `debug_logging: true` during a forced faint)
+- Or simpler: check `gPlayerParty[party_slot].hp == 0` directly in Lua
+
+**Config changes needed:**
+- `max_flee_attempts` (default 5) — per-encounter flee retry limit before loadstate fallback
+- `flee_hp_threshold` — if player HP below this fraction, use loadstate instead of flee
+  (keeps the current `heal_hp_threshold` field or repurposes it)
+
+**Files to touch:**
+- `scripts/mgba/random_encounter_worker.lua` — replace post-result loadstate with flee loop;
+  add `flee_until` action stage or inline flee logic
+- `src/shinydex_agent/config/models.py` — add `max_flee_attempts`, keep `heal_hp_threshold`
+- `presets/gen3/firered_random_encounter.yaml` — update route_actions / add flee config
+- `tests/test_random_encounter_runner.py` — add flee-path and faint-fallback test cases
+
+---
+
 ## Queued Tasks (Codex — Junior Dev delegation)
 > Delegated to Codex. I own design and review; Codex owns execution.
 > Each task includes files to touch and a verify step. Run `pytest` after every task.
@@ -88,6 +160,27 @@ The command prints the rendered comparison to stdout (no file written).
 
 ## Open Issues (carry forward until resolved)
 - worktrees/claude venv not set up with uv (user noted); tests run against main repo venv
+
+## 2026-03-07
+
+**Status:** `dev-restart --config` fully working in `worktrees/claude`. Verified end-to-end.
+
+**Just finished:**
+- Fixed `shinydex dev-restart --config agent.yaml` so agents can start the full stack autonomously.
+- Root cause was a PS1 `-File` mode array-param bug: multiple Lua script paths passed as
+  space-separated tokens caused the second path to land in `$RomPath`, making mGBA try to load a
+  Lua script as a ROM. Fix: CLI joins paths with commas; PS1 splits on commas before use.
+- Renamed ROM to `pokemon_firered_us.gba` (spaces in path caused `Start-Process -ArgumentList`
+  failures in PS5.1).
+- Updated `Start-MgbaAndAttach` to use `Start-Process -PassThru` (eliminates PID-tracking loop).
+- Updated AGENTS.md + MEMORY.md with correct invocation pattern and constraints.
+- Verified: `shinydex dev-restart --config agent.yaml` → ROM loads, both Lua scripts loaded,
+  HTTP + RE worker endpoints reachable (port 8766). 72 tests passing.
+
+**Pending:**
+- Commit worktrees/claude changes (cli.py `--config` fix, PS1 ROM rename + array fix, AGENTS.md)
+- Verify `gEnemyParty` address for `pokemon_firered_us` in `random_encounter_worker.lua` (marked TODO)
+- CT-7 through CT-10 remain in the Codex queue
 
 ## 2026-03-06
 

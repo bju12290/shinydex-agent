@@ -33,15 +33,15 @@ emulator:
   adapter: mgba_http
   base_url: http://127.0.0.1:5000
   rom_path: null
-  state_path: ../states/gen3/firered/first_route_tall_grass.ss0               # set to your grass-edge savestate path
+  state_path: ../../states/gen3/firered/first_route_tall_grass.ss0               # set to your grass-edge savestate path
   lua_worker_host: 127.0.0.1
   lua_worker_port: 8765
   random_encounter_lua_worker_port: 8766
-  lua_worker_timeout_seconds: 30.0
+  lua_worker_timeout_seconds: 360.0
 
 method:
   kind: random_encounter
-  state_path: ../states/gen3/firered/first_route_tall_grass.ss0               # overrides emulator.state_path if set
+  state_path: ../../states/gen3/firered/first_route_tall_grass.ss0               # overrides emulator.state_path if set
   party_slot: 1
   target_label: null             # set to the species you are hunting, e.g. Ekans
   route_actions:
@@ -49,7 +49,7 @@ method:
     # Encounter check fires on tile entry — no separate wait needed; it happens during walking.
     # duration_frames is a safety ceiling (~5 min at 60fps); encounter typically fires in seconds.
     - kind: walk_until
-      buttons: [Up, Down]
+      buttons: [Left, Right]
       checkpoint: firered_in_wild_battle
       duration_frames: 18000
       tap_interval_frames: 20

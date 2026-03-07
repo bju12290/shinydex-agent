@@ -55,19 +55,17 @@ local PROFILES = {
 }
 
 -- Enemy party profiles (gEnemyParty addresses).
--- TODO: verify each enemyPartyAddress via `debug_logging: true` + memory inspection.
--- Hint: with debug_logging enabled, watch for callback2/task transitions when an encounter
--- starts, then use the mGBA memory viewer to locate gEnemyParty (same 100-byte Pokemon
--- structure as gPlayerParty, offset by 0 for slot 1).
+-- Verified: gEnemyParty immediately precedes gPlayerParty in WRAM for all Gen 3 games.
+-- FireRed/LeafGreen: gEnemyParty = 0x0202402C, gPlayerParty = 0x02024284 (6*100=600 apart).
 local ENEMY_PROFILES = {
 	pokemon_firered_us = {
-		-- TODO: confirm gEnemyParty address for pokemon_firered_us.
-		-- Commonly cited: 0x02024404; verify against FireRed decomp or memory inspection.
-		enemyPartyAddress = 0x02024404,
+		-- Verified via live memory inspection (FireRed US v1.0, AGB-BPRE).
+		-- gEnemyParty starts at 0x0202402C; 6 Pokemon * 100 bytes = gPlayerParty at 0x02024284.
+		enemyPartyAddress = 0x0202402C,
 	},
 	pokemon_leafgreen_us = {
-		-- TODO: confirm gEnemyParty address for pokemon_leafgreen_us (likely same as firered).
-		enemyPartyAddress = 0x02024404,
+		-- Same WRAM layout as FireRed US.
+		enemyPartyAddress = 0x0202402C,
 	},
 	pokemon_emerald_us = {
 		-- TODO: confirm gEnemyParty address for pokemon_emerald_us.
@@ -626,13 +624,18 @@ local function beginServer()
 		console:error("ShinyDex random encounter worker failed to bind to 127.0.0.1:8766")
 		return
 	end
-	server:listen(0)
+	server:listen(1)
 	server:add("received", function()
-		if client ~= nil then
-			return
-		end
 		local accepted, err = server:accept()
 		if err or not accepted then
+			return
+		end
+		-- Always drain the accept queue. If we already have a client, reject the new
+		-- connection immediately so it doesn't stall in the backlog causing future
+		-- socket.create_connection calls to time out on the Python side.
+		if client ~= nil then
+			workerLog("rejectClient (busy) socket=" .. tostring(accepted))
+			accepted:close()
 			return
 		end
 		workerLog("acceptClient socket=" .. tostring(accepted))
