@@ -12,6 +12,7 @@ import typer
 
 from shinydex_agent.config.defaults import build_default_config, render_default_config_yaml
 from shinydex_agent.config.load import load_config
+from shinydex_agent.config.models import AgentConfig
 from shinydex_agent.core.orchestrator import Orchestrator
 from shinydex_agent.core.reporting import render_compare_report, render_run_report, write_probe_report
 from shinydex_agent.core.run_context import RunContext
@@ -109,6 +110,36 @@ def _build_compare_delta(summary_a: dict, summary_b: dict) -> dict:
     return delta
 
 
+_MGBA_SCRIPTS_DIR = REPO_ROOT / "scripts" / "mgba"
+
+# Maps method kind → the Lua worker script filename in scripts/mgba/.
+# mGBASocketServer.lua is always prepended automatically; do not list it here.
+_METHOD_LUA_WORKER_SCRIPT: dict[str, str] = {
+    "soft_reset_starter": "soft_reset_starter_worker.lua",
+    "random_encounter": "random_encounter_worker.lua",
+}
+
+
+def _derive_dev_restart_from_config(config: AgentConfig) -> tuple[list[Path], int]:
+    """Return (lua_script_paths, lua_worker_port) derived from an AgentConfig.
+
+    The mGBA-http connector (mGBASocketServer.lua) is always the first script.
+    The method-specific worker is appended after it.
+    """
+    connector = _MGBA_SCRIPTS_DIR / "mGBASocketServer.lua"
+    worker_filename = _METHOD_LUA_WORKER_SCRIPT.get(config.method.kind)
+    lua_scripts: list[Path] = [connector]
+    if worker_filename:
+        lua_scripts.append(_MGBA_SCRIPTS_DIR / worker_filename)
+
+    if config.method.kind == "random_encounter":
+        port = config.emulator.random_encounter_lua_worker_port
+    else:
+        port = config.emulator.lua_worker_port
+
+    return lua_scripts, port
+
+
 def _build_dev_restart_command(
     *,
     script_path: Path,
@@ -133,8 +164,7 @@ def _build_dev_restart_command(
     if state_path is not None:
         command.extend(["-StatePath", str(state_path)])
     if lua_script_paths:
-        command.append("-LuaScriptPath")
-        command.extend(str(lua_script_path) for lua_script_path in lua_script_paths)
+        command.extend(["-LuaScriptPath", ",".join(str(p) for p in lua_script_paths)])
     if base_url is not None:
         command.extend(["-BaseUrl", base_url])
     if lua_worker_host is not None:
@@ -165,12 +195,21 @@ def init(
 
 @app.command("dev-restart")
 def dev_restart(
+    config_path: Optional[Path] = typer.Option(
+        None,
+        "--config",
+        help=(
+            "Derive Lua scripts and Lua worker port from an agent config. "
+            "Always loads mGBASocketServer.lua plus the method-specific worker. "
+            "Explicit flags override config-derived values."
+        ),
+    ),
     rom_path: Optional[Path] = typer.Option(None, help="Override the ROM path used for the restart."),
     state_path: Optional[Path] = typer.Option(None, help="Override the savestate path used for the restart."),
     lua_script: Optional[List[Path]] = typer.Option(
         None,
         "--lua-script",
-        help="Lua script to auto-load after mGBA starts. Repeat the option to load multiple scripts in order.",
+        help="Lua script to auto-load after mGBA starts. Repeat to load multiple scripts in order. Overrides --config script list.",
     ),
     base_url: Optional[str] = typer.Option(None, help="Override the mGBA-http base URL used for ready checks."),
     lua_worker_host: Optional[str] = typer.Option(None, help="Override the Lua worker host used for ready checks."),
@@ -191,7 +230,17 @@ def dev_restart(
         help="Wait for the HTTP bridge and Lua worker socket before returning.",
     ),
 ) -> None:
-    """Restart the local mGBA dev stack and auto-load the configured Lua scripts."""
+    """Restart the local mGBA dev stack and auto-load the configured Lua scripts.
+
+    The simplest invocation is:
+
+        shinydex dev-restart --config agent.yaml
+
+    This automatically selects the correct Lua worker and port for the configured
+    method and always includes the mGBA-http connector (mGBASocketServer.lua).
+    The ROM and savestate are taken from the PowerShell script's defaults; the
+    Lua worker loads the correct savestate at the start of each attempt.
+    """
 
     if platform.system() != "Windows":
         typer.echo("shinydex dev-restart is only supported on Windows.", err=True)
@@ -201,15 +250,32 @@ def dev_restart(
         typer.echo(f"Dev restart script was not found: {DEV_RESTART_SCRIPT}", err=True)
         raise typer.Exit(code=1)
 
+    # Derive Lua scripts and port from config when --config is provided.
+    # Explicit CLI flags always win over config-derived values.
+    effective_lua_scripts = lua_script or None
+    effective_lua_worker_port = lua_worker_port
+
+    if config_path is not None:
+        try:
+            config = load_config(config_path)
+        except Exception as exc:
+            typer.echo(f"Failed to load config {config_path}: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        derived_scripts, derived_port = _derive_dev_restart_from_config(config)
+        if effective_lua_scripts is None:
+            effective_lua_scripts = derived_scripts
+        if effective_lua_worker_port is None:
+            effective_lua_worker_port = derived_port
+
     try:
         command = _build_dev_restart_command(
             script_path=DEV_RESTART_SCRIPT,
             rom_path=rom_path,
             state_path=state_path,
-            lua_script_paths=lua_script,
+            lua_script_paths=effective_lua_scripts,
             base_url=base_url,
             lua_worker_host=lua_worker_host,
-            lua_worker_port=lua_worker_port,
+            lua_worker_port=effective_lua_worker_port,
             ready_timeout_seconds=ready_timeout_seconds,
             verify_ready=verify_ready,
         )

@@ -1,8 +1,7 @@
 ﻿from __future__ import annotations
 
-from typing import Literal
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -24,6 +23,7 @@ class EmulatorConfig(BaseModel):
     state_path: Optional[Path] = None
     lua_worker_host: str = "127.0.0.1"
     lua_worker_port: int = Field(default=8765, ge=1, le=65535)
+    random_encounter_lua_worker_port: int = Field(default=8766, ge=1, le=65535)
     lua_worker_timeout_seconds: float = Field(default=30.0, gt=0)
 
 
@@ -48,7 +48,7 @@ class PolicyConfig(BaseModel):
 class InputActionConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["tap", "tap_many", "hold", "hold_many", "wait", "wait_until", "tap_until", "soft_reset"]
+    kind: Literal["tap", "tap_many", "hold", "hold_many", "wait", "wait_until", "tap_until", "soft_reset", "walk_until"]
     button: Optional[str] = None
     buttons: list[str] = Field(default_factory=list)
     checkpoint: Optional[str] = None
@@ -118,6 +118,13 @@ class InputActionConfig(BaseModel):
         elif self.kind == "soft_reset":
             if self.button is not None or self.buttons or self.checkpoint is not None:
                 raise ValueError("soft_reset action does not accept button fields.")
+        elif self.kind == "walk_until":
+            if self.button is not None:
+                raise ValueError("walk_until action does not accept 'button'.")
+            if len(self.buttons) != 2:
+                raise ValueError("walk_until action requires exactly 2 'buttons' (alternating directions).")
+            if not self.checkpoint:
+                raise ValueError("walk_until action requires 'checkpoint'.")
         return self
 
 
@@ -147,12 +154,31 @@ class SoftResetStarterConfig(BaseModel):
         return self
 
 
+class RandomEncounterConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["random_encounter"] = "random_encounter"
+    state_path: Optional[Path] = None
+    party_slot: int = Field(default=1, ge=1)
+    target_label: Optional[str] = None
+    route_actions: list[InputActionConfig] = Field(default_factory=list)
+    max_steps_per_attempt: int = Field(default=3600, ge=1)
+    heal_strategy: Literal["none", "potion", "pokemon_center"] = "none"
+    heal_hp_threshold: float = Field(default=0.3, gt=0, le=1.0)
+    capture_encounter_screenshot: bool = True
+    capture_shiny_screenshot: bool = True
+    debug_logging: bool = False
+
+
 class AgentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: int = Field(default=1)
     project: ProjectConfig = Field(default_factory=ProjectConfig)
     emulator: EmulatorConfig = Field(default_factory=EmulatorConfig)
-    method: SoftResetStarterConfig = Field(default_factory=SoftResetStarterConfig)
+    method: Annotated[
+        SoftResetStarterConfig | RandomEncounterConfig,
+        Field(discriminator="kind"),
+    ] = Field(default_factory=SoftResetStarterConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     policy: PolicyConfig = Field(default_factory=PolicyConfig)

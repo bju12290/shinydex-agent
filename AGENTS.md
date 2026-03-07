@@ -217,7 +217,7 @@ Important commands:
 ### Windows dev helper
 
 For local Windows development:
-- `shinydex dev-restart`
+- `shinydex dev-restart --config agent.yaml`
 
 Backed by:
 - [restart-mgba-dev.ps1](/c:/Users/Brian/Documents/shinydex-agent/scripts/dev/restart-mgba-dev.ps1)
@@ -225,12 +225,26 @@ Backed by:
 Current behavior:
 - force-stops managed mGBA / mGBA-http processes
 - restarts them
-- loads ROM + savestate
+- loads ROM + savestate (defaults from PS1 config block; shared repo root)
 - opens the mGBA Scripting window
 - auto-loads a generated Lua bootstrap script built from configured Lua file paths
 - waits for mGBA-http and the Lua worker socket by default so automation can continue immediately
 
-This helper is intentionally Windows-specific. Prefer CLI/script path overrides over editing the PowerShell config block when an automated agent needs a different ROM, savestate, or Lua bundle.
+**Simplest autonomous invocation** (from `worktrees/claude`):
+```powershell
+PYTHONPATH=src python -m shinydex_agent.cli dev-restart --config agent.yaml
+```
+`--config` derives the correct Lua worker script and port from the config's `method.kind`. It always
+prepends `mGBASocketServer.lua` (required — omitting it causes HTTP probe 500 errors).
+
+**Constraints:**
+- ROM must have **no spaces** in its filename. Default: `roms/pokemon_firered_us.gba`
+- `mGBASocketServer.lua` must always be included — without it mGBA-http is unreachable
+- PowerShell `-File` mode cannot accept multiple space-separated values for `[string[]]` params;
+  the CLI encodes multiple Lua paths as a comma-separated string, the PS1 splits on commas internally
+
+This helper is intentionally Windows-specific. Use `--config` rather than spelling out individual
+`--lua-script` / `--lua-worker-port` flags — the config handles method-to-script mapping automatically.
 
 ## Testing Guidance
 

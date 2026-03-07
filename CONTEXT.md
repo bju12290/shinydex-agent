@@ -8,18 +8,81 @@
 
 ---
 
+## 2026-03-07 (continued)
+
+**Status:** `random_encounter` method fully functional end-to-end in `worktrees/claude`.
+
+**Just finished:**
+- Fixed `gEnemyParty` address in `random_encounter_worker.lua`:
+  - Wrong: `0x02024404` (was reading mid-player-party)
+  - Correct: `0x0202402C` (verified via live mGBA memory probe during a battle)
+  - Layout: `gEnemyParty` (6×100 bytes) immediately precedes `gPlayerParty` (`0x02024284`)
+- Verified via 3-attempt live run: Species 19 (Rattata), Level 2, valid PID/shiny_value decode
+- 72 tests passing
+
+**Pending:**
+- Commit `worktrees/claude` changes (cli.py, PS1, Lua worker address fix, agent.yaml, AGENTS.md)
+- CT-7 through CT-10 remain in Codex queue
+
+---
+
+## Design: Replace hard savestate reload with flee-and-continue loop
+
+**Why:** Current random_encounter reloads the savestate between every attempt. This resets
+the RNG seed identically each time → same Pokemon every attempt. Running away instead of
+reloading keeps the RNG advancing naturally, giving genuine randomness across attempts.
+It also avoids the mGBA loadstate overhead and produces a more realistic play pattern.
+
+**Proposed attempt loop (Lua-owned):**
+
+```
+loop:
+  walk_until firered_in_wild_battle           # walk in grass until encounter
+  read enemy Pokemon (check shiny)
+  if shiny → report shiny, stop
+  flee_until firered_overworld_ready          # run away; retry if flee fails
+  if flee failed (fainted) → loadstate, restart loop
+  continue loop (walk again)
+```
+
+**Key behaviors:**
+
+1. **Flee attempt**: On the battle turn, navigate to Run (Fight→Run or Bag→Run depending
+   on menu position). Press A. If flee succeeds, `firered_overworld_ready` fires → continue.
+2. **Failed flee**: Some Pokemon have high Speed and block escape. Detect by checking
+   whether the battle is still active after the turn resolves. If so, try to run again
+   on the next available turn. Bounded retry (e.g., 5 flee attempts before giving up).
+3. **Faint fallback**: If the player's Pokemon faints (HP = 0, or overworld callback
+   never returns and a "whited out" screen is detected), do a hard `loadstate` to the
+   pre-grass savestate and restart the walk loop. This recovers any edge-case bad state.
+4. **No `heal_strategy` needed** for most hunts since the enemy is always level ~2–5 and
+   the player's Pokemon easily survives. If HP drops below threshold (configurable),
+   fall back to loadstate reload as a safety net.
+
+**Checkpoints needed (new or verify existing):**
+- `firered_overworld_ready` — already exists, fires when overworld callback is active
+- `firered_in_wild_battle` — already exists
+- `firered_fainted` — new: detects whiteout/faint screen (likely a specific callback or
+  task function pointer; discover via `debug_logging: true` during a forced faint)
+- Or simpler: check `gPlayerParty[party_slot].hp == 0` directly in Lua
+
+**Config changes needed:**
+- `max_flee_attempts` (default 5) — per-encounter flee retry limit before loadstate fallback
+- `flee_hp_threshold` — if player HP below this fraction, use loadstate instead of flee
+  (keeps the current `heal_hp_threshold` field or repurposes it)
+
+**Files to touch:**
+- `scripts/mgba/random_encounter_worker.lua` — replace post-result loadstate with flee loop;
+  add `flee_until` action stage or inline flee logic
+- `src/shinydex_agent/config/models.py` — add `max_flee_attempts`, keep `heal_hp_threshold`
+- `presets/gen3/firered_random_encounter.yaml` — update route_actions / add flee config
+- `tests/test_random_encounter_runner.py` — add flee-path and faint-fallback test cases
+
+---
+
 ## Queued Tasks (Codex — Junior Dev delegation)
 > Delegated to Codex. I own design and review; Codex owns execution.
 > Each task includes files to touch and a verify step. Run `pytest` after every task.
-
-### CT-5: Add preset validation test *(small)*
-**File:** `tests/test_config.py`
-**Change:** Add a test that calls `load_config(REPO_ROOT / "presets/gen3/firered_soft_reset.yaml")`
-and asserts: no exception, `config.project.game_id == "pokemon_firered_us"`,
-`config.method.kind == "soft_reset_starter"`, `config.policy.runtime_limit_hours == 12.0`.
-**Note:** Resolve `REPO_ROOT` as `Path(__file__).resolve().parents[1]`.
-
----
 
 ### CT-6: `shinydex compare <run_id_a> <run_id_b>` command *(medium)*
 **Why:** Listed in design.md as a planned command; infra already exists.
@@ -98,6 +161,57 @@ The command prints the rendered comparison to stdout (no file written).
 ## Open Issues (carry forward until resolved)
 - worktrees/claude venv not set up with uv (user noted); tests run against main repo venv
 
+## 2026-03-07
+
+**Status:** `dev-restart --config` fully working in `worktrees/claude`. Verified end-to-end.
+
+**Just finished:**
+- Fixed `shinydex dev-restart --config agent.yaml` so agents can start the full stack autonomously.
+- Root cause was a PS1 `-File` mode array-param bug: multiple Lua script paths passed as
+  space-separated tokens caused the second path to land in `$RomPath`, making mGBA try to load a
+  Lua script as a ROM. Fix: CLI joins paths with commas; PS1 splits on commas before use.
+- Renamed ROM to `pokemon_firered_us.gba` (spaces in path caused `Start-Process -ArgumentList`
+  failures in PS5.1).
+- Updated `Start-MgbaAndAttach` to use `Start-Process -PassThru` (eliminates PID-tracking loop).
+- Updated AGENTS.md + MEMORY.md with correct invocation pattern and constraints.
+- Verified: `shinydex dev-restart --config agent.yaml` → ROM loads, both Lua scripts loaded,
+  HTTP + RE worker endpoints reachable (port 8766). 72 tests passing.
+
+**Pending:**
+- Commit worktrees/claude changes (cli.py `--config` fix, PS1 ROM rename + array fix, AGENTS.md)
+- Verify `gEnemyParty` address for `pokemon_firered_us` in `random_encounter_worker.lua` (marked TODO)
+- CT-7 through CT-10 remain in the Codex queue
+
+## 2026-03-06
+
+**Status:** Milestone 3 infrastructure + `random_encounter` method in `worktrees/claude`.
+
+**Just finished:**
+- `config/models.py`: Added `RandomEncounterConfig`; `AgentConfig.method` is now a Pydantic v2
+  discriminated union (`SoftResetStarterConfig | RandomEncounterConfig`).
+  Added `random_encounter_lua_worker_port` (default 8766) to `EmulatorConfig`.
+  Added `walk_until` action kind: holds B + alternates two direction buttons until checkpoint fires.
+- `methods/base.py`: Added `result_snapshot()` and `close()` as abstract methods.
+- `core/orchestrator.py`: Replaced hard-coded soft_reset_starter check with inline
+  if/elif dispatch (preserves test patchability). Runner type annotation updated to `MethodRunner`.
+- `methods/random_encounter.py`: New `RandomEncounterRunner` — full loop, recovery, health
+  check, sentinel stop, shiny detection, party maintenance stub.
+- `methods/random_encounter_lua.py`: New `RandomEncounterLuaClient` — TCP socket client on
+  port 8766, same protocol as SoftResetStarterLuaClient but encodes `route_actions`.
+- `scripts/mgba/random_encounter_worker.lua`: New Lua worker on port 8766. Full action
+  executor (wait/wait_until/tap_until/walk_until/press). `walk_until` holds B | dir every frame,
+  alternates direction on tap_interval_frames. Reads encounter Pokemon from `ENEMY_PROFILES`
+  (addresses marked TODO; verify via debug_logging). `firered_in_wild_battle` checkpoint.
+- `config/load.py`: Resolves relative `state_path` fields against config file directory (not CWD).
+- `presets/gen3/firered_random_encounter.yaml`: Preset using `walk_until` for FireRed encounter hunting.
+- Tests: new tests for walk_until validation, config, orchestrator dispatch, and runner.
+- Verification: `64 passed` (main repo venv against worktrees/claude/tests/).
+
+**Active worktrees:**
+- `worktrees/claude` (current work; pending merge)
+
+---
+
 ## 2026-03-06
 
 **Status:** Completed dev-restart automation update in `worktrees/dev-restart-adjustments`.
@@ -108,34 +222,14 @@ The command prints the rendered comparison to stdout (no file written).
   - auto-generates and loads `scripts/dev/_mgba_bootstrap.lua`
   - auto-loads configured Lua scripts into mGBA
   - waits for both `mGBA-http` and the Lua worker socket by default before returning
-- Hardened the live Windows automation path after real-stack testing:
-  - launches mGBA with the direct invocation path that reliably preserves ROM + savestate startup
-  - re-attaches to the real long-lived `mGBA.exe` process instead of trusting the transient launcher PID
-  - drives the Scripting window through the prompt + `Run` button instead of waiting for a file-open dialog
-  - fixes the ready-check failure caused by a PowerShell `$Host` name collision
-  - normalizes the helper success path to return exit code 0
-- Added `shinydex dev-restart` CLI overrides in `src/shinydex_agent/cli.py` for:
-  - `--rom-path`
-  - `--state-path`
-  - repeated `--lua-script`
-  - `--base-url`
-  - `--lua-worker-host`
-  - `--lua-worker-port`
-  - `--ready-timeout-seconds`
-  - `--verify-ready/--no-verify-ready`
-- Added CLI tests covering the default PowerShell invocation and override argument pass-through.
-- Updated `README.md` and `AGENTS.md` so the documented behavior matches the new automated bootstrap flow.
-- Documented that `uv sync --all-extras` is a valid first troubleshooting step for environment/dependency issues and that worktrees should prefer a local synced environment.
+- Added `shinydex dev-restart` CLI overrides: `--rom-path`, `--state-path`, `--lua-script` (repeatable),
+  `--base-url`, `--lua-worker-host`, `--lua-worker-port`, `--ready-timeout-seconds`, `--verify-ready/--no-verify-ready`
+- Added CLI tests covering the default and override invocation paths.
+- Updated `README.md` and `AGENTS.md` to reflect automated bootstrap flow.
 
-**Verification:**
-- PowerShell parse check passed for `scripts/dev/restart-mgba-dev.ps1`.
-- `..\\..\\.venv\\Scripts\\python.exe -m pytest tests\\test_cli.py --basetemp .\\pytest_tmp_local\\base_full -q`
-  - Result: `11 passed`
-- Live stack verification passed:
-  - `python -m shinydex_agent.cli dev-restart --ready-timeout-seconds 45`
-  - `python -m shinydex_agent.cli probe --base-url http://127.0.0.1:5000 --verify-lua-worker --workspace runs --json`
-  - Result: FireRed loaded, scripting bootstrap ran, `mGBA-http` responded, and the Lua worker ping returned `ok`
-- Note: before a worktree-local `uv sync --all-extras`, the shared `.venv` may import `shinydex_agent` from another checkout.
+**Verification:** `11 passed` (test_cli.py). Live stack: FireRed loaded, bootstrap ran, probe returned ok.
+
+---
 
 ## 2026-03-06
 
@@ -143,24 +237,10 @@ The command prints the rendered comparison to stdout (no file written).
 
 **Just finished:**
 - Added `shinydex compare <run_id_a> <run_id_b>` in `src/shinydex_agent/cli.py` with:
-  - two positional run IDs
-  - `--workspace` option (default `runs`)
-  - `--json` output as `{"run_a": ..., "run_b": ..., "delta": ...}`
-- Added `render_compare_report(summary_a, summary_b)` in `src/shinydex_agent/core/reporting.py`:
-  - side-by-side table for `status`, `attempts_total`, `attempts_succeeded_total`,
-    `failed_attempts_total`, `attempt_failure_rate`, `attempt_rate_per_min`,
-    `runtime_seconds`, `shiny_found`, `distinct_pid_count`, `duplicate_pid_count`
-  - includes per-row delta column.
-- Added tests:
-  - `tests/test_cli.py::test_compare_renders_two_run_ids`
-  - `tests/test_reporting.py::ReportingTests::test_render_compare_report_includes_delta_table`
-
-**Verification:**
-- Attempted:
-  - `.venv\Scripts\python.exe -m pytest tests\test_reporting.py tests\test_cli.py -q`
-  - `.venv\Scripts\python.exe -m pytest tests\test_reporting.py::ReportingTests::test_render_compare_report_includes_delta_table tests\test_cli.py::test_compare_renders_two_run_ids --basetemp .\pytest_tmp_local\base -q`
-- Result:
-  - CT-6 tests execute, but pytest is not clean in this sandbox due temp/cache permission errors (`WinError 5` on tmp/cache paths).
+  - two positional run IDs, `--workspace` option, `--json` flag
+  - `{"run_a": ..., "run_b": ..., "delta": ...}` JSON output
+- Added `render_compare_report(summary_a, summary_b)` in `src/shinydex_agent/core/reporting.py`.
+- Tests: `test_compare_renders_two_run_ids`, `test_render_compare_report_includes_delta_table`.
 
 ## 2026-03-06
 

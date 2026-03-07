@@ -1,0 +1,73 @@
+# Pokemon FireRed (US) — random_encounter preset
+#
+# Usage:
+# 1. Copy to agent.yaml (or pass directly with --config).
+# 2. Start mGBA-http and load scripts/mgba/random_encounter_worker.lua in mGBA.
+# 3. Load a savestate (player standing at the edge of a grass patch) in mGBA.
+# 4. Set emulator.state_path to that savestate path, or use method.state_path.
+# 5. Set method.target_label to the species you are hunting.
+# 6. Tune route_actions to walk into the grass and gate on firered_in_wild_battle.
+# 7. Run `shinydex probe` to verify mGBA-http connectivity.
+# 8. Run `shinydex run --attempt-limit 5` for a short validation pass.
+# 9. Remove attempt_limit (or raise it) and set runtime_limit_hours for a full hunt.
+#
+# Notes:
+# - route_actions drive the walk into grass. Add enough steps to reliably trigger
+#   a wild encounter, then gate on the firered_in_wild_battle checkpoint.
+# - firered_in_wild_battle: fires when the overworld callback is no longer active.
+#   Use debug_logging: true to discover the exact battle callback if needed.
+# - ENEMY_PROFILES in random_encounter_worker.lua contains the gEnemyParty address
+#   for each game. Verify it for your ROM version before running a long hunt.
+# - Each attempt reloads the savestate, so HP resets automatically (heal_strategy: none).
+# - The route_actions below are a starting template; adjust walk count and checkpoint
+#   timeout for your specific map and encounter rate.
+
+version: 1
+
+project:
+  game_id: pokemon_firered_us
+  display_name: Pokemon FireRed (US)
+  generation: 3
+
+emulator:
+  adapter: mgba_http
+  base_url: http://127.0.0.1:5000
+  rom_path: null
+  state_path: null               # set to your grass-edge savestate path
+  lua_worker_host: 127.0.0.1
+  lua_worker_port: 8765
+  random_encounter_lua_worker_port: 8766
+  lua_worker_timeout_seconds: 30.0
+
+method:
+  kind: random_encounter
+  state_path: null               # overrides emulator.state_path if set
+  party_slot: 1
+  target_label: null             # set to the species you are hunting, e.g. Ekans
+  route_actions:
+    # Hold B (Running Shoes) and alternate Up/Down in tall grass until a wild battle starts.
+    # Encounter check fires on tile entry — no separate wait needed; it happens during walking.
+    # duration_frames is a safety ceiling (~5 min at 60fps); encounter typically fires in seconds.
+    - kind: walk_until
+      buttons: [Up, Down]
+      checkpoint: firered_in_wild_battle
+      duration_frames: 18000
+      tap_interval_frames: 20
+  max_steps_per_attempt: 3600
+  heal_strategy: none
+  heal_hp_threshold: 0.3
+  capture_encounter_screenshot: true
+  capture_shiny_screenshot: true
+  debug_logging: false
+
+storage:
+  root: runs
+  db: runs/runs.db
+
+policy:
+  stop_on_shiny: true
+  attempt_limit: null            # set to a number or use runtime_limit_hours
+  runtime_limit_hours: 12.0
+  attempt_failure_recovery_limit: 3
+  progress_stall_timeout_seconds: 300.0
+  high_level_recovery_limit: 3

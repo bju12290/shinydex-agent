@@ -125,8 +125,7 @@ def test_dev_restart_passes_override_arguments(monkeypatch) -> None:
                 "-StatePath",
                 str(Path("C:/states/start.ss1")),
                 "-LuaScriptPath",
-                str(Path("C:/repo/scripts/mgba/worker.lua")),
-                str(Path("C:/repo/scripts/mgba/socket.lua")),
+                str(Path("C:/repo/scripts/mgba/worker.lua")) + "," + str(Path("C:/repo/scripts/mgba/socket.lua")),
                 "-BaseUrl",
                 "http://127.0.0.1:5001",
                 "-LuaWorkerHost",
@@ -436,3 +435,62 @@ def test_status_watch_prints_snapshot_then_exits_on_interrupt(tmp_path: Path, mo
     payload = json.loads(result.stdout)
     assert payload["source"] == "active_run"
     assert payload["status"] == "running"
+
+
+def test_dev_restart_derives_scripts_and_port_from_config(monkeypatch, tmp_path) -> None:
+    """--config derives the correct Lua scripts and worker port from an agent config."""
+    import sys
+
+    ROOT = Path(__file__).resolve().parents[1]
+    SRC = ROOT / "src"
+    if str(SRC) not in sys.path:
+        sys.path.insert(0, str(SRC))
+
+    script_path = Path("C:/repo/scripts/dev/restart-mgba-dev.ps1")
+    repo_root = Path("C:/repo")
+    monkeypatch.setattr(cli, "REPO_ROOT", repo_root)
+    monkeypatch.setattr(cli, "DEV_RESTART_SCRIPT", script_path)
+    monkeypatch.setattr(cli, "_MGBA_SCRIPTS_DIR", repo_root / "scripts" / "mgba")
+    monkeypatch.setattr(cli.platform, "system", lambda: "Windows")
+
+    # Write a minimal random_encounter config to a temp file.
+    config_file = tmp_path / "agent.yaml"
+    config_file.write_text(
+        "version: 1\n"
+        "method:\n"
+        "  kind: random_encounter\n"
+        "  route_actions: []\n",
+        encoding="utf-8",
+    )
+
+    calls: list[list[str]] = []
+
+    def fake_exists(self: Path) -> bool:
+        return self == script_path or self == config_file
+
+    def fake_run(command: list[str], cwd: Path, check: bool):
+        calls.append(command)
+
+        class _Result:
+            returncode = 0
+
+        return _Result()
+
+    monkeypatch.setattr(Path, "exists", fake_exists)
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+
+    result = runner.invoke(cli.app, ["dev-restart", "--config", str(config_file), "--no-verify-ready"])
+
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1
+    command = calls[0]
+
+    # Connector and RE worker should both be in the comma-separated script list.
+    connector = str(repo_root / "scripts" / "mgba" / "mGBASocketServer.lua")
+    re_worker = str(repo_root / "scripts" / "mgba" / "random_encounter_worker.lua")
+    lua_script_idx = command.index("-LuaScriptPath")
+    assert command[lua_script_idx + 1] == f"{connector},{re_worker}"
+
+    # Port should be 8766 (random_encounter default).
+    port_idx = command.index("-LuaWorkerPort")
+    assert command[port_idx + 1] == "8766"
