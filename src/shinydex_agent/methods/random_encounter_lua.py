@@ -92,6 +92,8 @@ class RandomEncounterLuaClient:
             f"max_steps_per_attempt={config.method.max_steps_per_attempt}",
             f"debug_logging={1 if config.method.debug_logging else 0}",
             f"state_path={'' if state_path is None else str(state_path.expanduser().resolve())}",
+            f"max_flee_attempts={config.method.max_flee_attempts}",
+            f"flee_hp_threshold={config.method.heal_hp_threshold}",
             f"route_actions={self._encode_actions(config.method.route_actions)}",
         ]
         return "\t".join(fields) + "\n"

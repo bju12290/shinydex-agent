@@ -169,3 +169,40 @@ class RandomEncounterRunnerTests(unittest.TestCase):
                     emulator=_FakeEmulator(),
                     run_context=run_context,
                 )
+
+    def test_config_max_flee_attempts_default(self) -> None:
+        config = RandomEncounterConfig(
+            route_actions=[InputActionConfig(kind="tap", button="Up")],
+        )
+        self.assertEqual(config.max_flee_attempts, 5)
+
+    def test_config_max_flee_attempts_zero_disables_flee(self) -> None:
+        config = RandomEncounterConfig(
+            route_actions=[InputActionConfig(kind="tap", button="Up")],
+            max_flee_attempts=0,
+        )
+        self.assertEqual(config.max_flee_attempts, 0)
+
+    def test_config_rejects_negative_max_flee_attempts(self) -> None:
+        from pydantic import ValidationError
+        with self.assertRaises(ValidationError):
+            RandomEncounterConfig(
+                route_actions=[InputActionConfig(kind="tap", button="Up")],
+                max_flee_attempts=-1,
+            )
+
+    def test_run_with_flee_config_runs_normally(self) -> None:
+        config = _make_config(attempt_limit=3)
+        config.method.max_flee_attempts = 5
+        with TemporaryDirectory() as temp_dir:
+            run_context = RunContext.create(Path(temp_dir))
+            runner = RandomEncounterRunner(
+                config=config,
+                emulator=_FakeEmulator(),
+                run_context=run_context,
+            )
+            with patch.object(RandomEncounterLuaClient, "run_attempt", return_value=_FAKE_ENCOUNTER):
+                result = runner.run()
+
+        self.assertEqual(result["attempts_total"], 3)
+        self.assertFalse(result["shiny_found"])

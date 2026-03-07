@@ -54,6 +54,7 @@ method:
       duration_frames: 18000
       tap_interval_frames: 20
   max_steps_per_attempt: 3600
+  max_flee_attempts: 5
   heal_strategy: none
   heal_hp_threshold: 0.3
   capture_encounter_screenshot: true

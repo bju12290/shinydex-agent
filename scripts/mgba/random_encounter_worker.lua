@@ -24,6 +24,11 @@ local server = nil
 local client = nil
 local clientBuffer = ""
 local worker = nil
+-- Persistent state that survives across ATTEMPT/RESULT cycles.
+-- canSkipLoadstate: set true after a successful flee so the next attempt skips the loadstate.
+local persistentState = {
+	canSkipLoadstate = false,
+}
 local LOG_PREFIX = "[ShinyDexREWorker] "
 local resolvedRuntimeProfiles = {}
 local raiseError = _G.error or function(message)
@@ -724,6 +729,17 @@ local function readEncounterPokemon(gameId, slot)
 	return readPokemon(address)
 end
 
+-- Returns (hp, maxHp) for the player's active party slot from WRAM.
+-- Returns (nil, nil) if the game profile is not found.
+local function readPlayerHp(gameId, partySlot)
+	local profile = PROFILES[gameId]
+	if not profile then
+		return nil, nil
+	end
+	local address = profile.partyAddress + (partySlot - 1) * PARTY_MON_SIZE
+	return emu:read16(address + 86), emu:read16(address + 88)
+end
+
 local function initializeWorker(payload)
 	local rawActions = parseActions(payload.route_actions or "")
 	worker = {
@@ -746,6 +762,11 @@ local function initializeWorker(payload)
 		debugLogging = payload.debug_logging == "1",
 		stageWalkDirIndex = 1,
 		stageWalkFramesHeld = 0,
+		maxFleeAttempts = tonumber(payload.max_flee_attempts) or 5,
+		fleeHpThreshold = tonumber(payload.flee_hp_threshold) or 0.3,
+		fleeEncountered = nil,
+		fleeAttempts = 0,
+		fleeNavigated = false,
 	}
 	workerLog(
 		"initializeWorker attempt=" .. tostring(worker.attempt) ..
@@ -824,10 +845,34 @@ local function startNextAction()
 		-- All route_actions complete: read the wild encounter Pokemon.
 		debugLog("frame=" .. tostring(emu:currentFrame()) .. " route_actions complete; reading encounter Pokemon")
 		local ok, result = pcall(readEncounterPokemon, worker.gameId, worker.partySlot)
-		if ok then
-			completeWorker(result)
-		else
+		if not ok then
 			failWorker("readEncounterPokemon failed: " .. tostring(result))
+			return
+		end
+		-- If flee is configured and encounter is not shiny, flee rather than reloading savestate.
+		local shouldFlee = worker.maxFleeAttempts > 0 and not result.isShiny
+		if shouldFlee then
+			local hp, maxHp = readPlayerHp(worker.gameId, worker.partySlot)
+			local hpFraction = (maxHp ~= nil and maxHp > 0) and (hp / maxHp) or 1.0
+			if hpFraction <= worker.fleeHpThreshold then
+				-- HP too low; fall back to loadstate next attempt.
+				debugLog(
+					"frame=" .. tostring(emu:currentFrame()) ..
+					" HP fraction " .. tostring(hpFraction) .. " <= threshold " ..
+					tostring(worker.fleeHpThreshold) .. "; skipping flee"
+				)
+				shouldFlee = false
+			end
+		end
+		if shouldFlee then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " non-shiny; beginning flee sequence")
+			worker.stage = "flee_text_wait"
+			worker.stageFramesRemaining = 300
+			worker.fleeEncountered = result
+			worker.fleeAttempts = 0
+			worker.fleeNavigated = false
+		else
+			completeWorker(result)
 		end
 		return
 	end
@@ -898,9 +943,14 @@ local function processWorkerFrame()
 	if worker.stage == "prepare" then
 		emu:setKeys(0)
 		if worker.statePath ~= "" then
-			debugLog("frame=" .. tostring(emu:currentFrame()) .. " loadStateFile path=" .. tostring(worker.statePath))
-			emu:loadStateFile(worker.statePath)
+			if persistentState.canSkipLoadstate then
+				debugLog("frame=" .. tostring(emu:currentFrame()) .. " loadState skipped (post-flee overworld)")
+			else
+				debugLog("frame=" .. tostring(emu:currentFrame()) .. " loadStateFile path=" .. tostring(worker.statePath))
+				emu:loadStateFile(worker.statePath)
+			end
 		end
+		persistentState.canSkipLoadstate = false
 		worker.stage = "next_action"
 		return
 	end
@@ -1014,6 +1064,181 @@ local function processWorkerFrame()
 		if worker.stageWalkFramesHeld >= worker.stageTapIntervalFrames then
 			worker.stageWalkDirIndex = (worker.stageWalkDirIndex % 2) + 1
 			worker.stageWalkFramesHeld = 0
+		end
+		return
+	end
+
+	-- Flee stages: entered after a non-shiny encounter is detected.
+	-- Battle sequence in FireRed:
+	--   1. "A wild X appeared!" dialog → press A to dismiss
+	--   2. Action menu appears (cursor at FIGHT) → Down → Right → RUN → press A
+	--   3. If flee blocked: "Can't escape!" + enemy turn → next action menu → press A on RUN
+	--
+	-- flee_text_wait → flee_text_dismiss → flee_menu_wait → flee_nav_down → flee_nav_gap1 →
+	-- flee_nav_right → flee_nav_gap2 → flee_a_press → flee_overworld_wait →
+	-- (retry: flee_retry_wait → flee_a_press)
+
+	if worker.stage == "flee_text_wait" then
+		-- Wait ~5s for the wild Pokemon to appear and "A wild X appeared!" to fully render.
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			worker.stage = "flee_text_dismiss"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "flee_text_dismiss" then
+		-- Press A to dismiss the "A wild X appeared!" dialog.
+		emu:setKeys(BUTTON_BITS["A"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			-- Wait ~3s for the battle action menu to appear.
+			worker.stage = "flee_menu_wait"
+			worker.stageFramesRemaining = 180
+		end
+		return
+	end
+
+	if worker.stage == "flee_menu_wait" then
+		-- Wait for the battle action menu (FIGHT/BAG/POKEMON/RUN) to be interactive.
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			-- Navigate cursor from FIGHT (top-left) → Down → POKEMON → Right → RUN.
+			worker.stage = "flee_nav_down"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "flee_nav_down" then
+		emu:setKeys(BUTTON_BITS["Down"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			worker.stage = "flee_nav_gap1"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "flee_nav_gap1" then
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			worker.stage = "flee_nav_right"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "flee_nav_right" then
+		emu:setKeys(BUTTON_BITS["Right"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			worker.stage = "flee_nav_gap2"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "flee_nav_gap2" then
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			worker.stage = "flee_a_press"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "flee_a_press" then
+		emu:setKeys(BUTTON_BITS["A"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			-- Cursor is at RUN; mark navigated so retries skip Down+Right.
+			worker.fleeNavigated = true
+			-- Wait for "Got away safely!" or "Can't escape!" to appear.
+			worker.stage = "flee_result_wait"
+			worker.stageFramesRemaining = 60
+		end
+		return
+	end
+
+	if worker.stage == "flee_result_wait" then
+		-- Wait for the flee result message to render before pressing A.
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			worker.stage = "flee_result_dismiss"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "flee_result_dismiss" then
+		-- Press A to dismiss "Got away safely!" or "Can't escape!".
+		emu:setKeys(BUTTON_BITS["A"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			worker.stage = "flee_overworld_wait"
+			worker.stageFramesRemaining = 300
+		end
+		return
+	end
+
+	if worker.stage == "flee_overworld_wait" then
+		emu:setKeys(0)
+		-- Flee succeeded: back in overworld.
+		if isCheckpointSatisfied("firered_overworld_ready") then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " flee succeeded; returning to overworld")
+			persistentState.canSkipLoadstate = true
+			completeWorker(worker.fleeEncountered)
+			return
+		end
+		-- Faint detected: HP is 0.
+		local hp = readPlayerHp(worker.gameId, worker.partySlot)
+		if hp ~= nil and hp == 0 then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " flee: player fainted; will loadstate next attempt")
+			persistentState.canSkipLoadstate = false
+			completeWorker(worker.fleeEncountered)
+			return
+		end
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			-- Flee timed out (Pokemon with high Speed blocked escape).
+			worker.fleeAttempts = worker.fleeAttempts + 1
+			debugLog(
+				"frame=" .. tostring(emu:currentFrame()) ..
+				" flee attempt " .. tostring(worker.fleeAttempts) .. " timed out"
+			)
+			if worker.fleeAttempts >= worker.maxFleeAttempts then
+				debugLog("frame=" .. tostring(emu:currentFrame()) .. " max flee attempts reached; will loadstate next attempt")
+				persistentState.canSkipLoadstate = false
+				completeWorker(worker.fleeEncountered)
+				return
+			end
+			-- Wait for "Can't escape!" message to clear, then retry.
+			worker.stage = "flee_retry_wait"
+			worker.stageFramesRemaining = 120
+		end
+		return
+	end
+
+	if worker.stage == "flee_retry_wait" then
+		-- Wait for "Can't escape!" + enemy turn to resolve and next action menu to appear.
+		-- Cursor remembers RUN position between turns in the same battle.
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			worker.stage = "flee_a_press"
+			worker.stageFramesRemaining = 3
 		end
 		return
 	end
