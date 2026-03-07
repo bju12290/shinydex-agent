@@ -12,10 +12,10 @@
 
 Ordered by dependency. Each item unblocks the next.
 
-### 1. Flee-and-continue loop *(unblocks everything below)*
-Replace hard savestate reload with in-battle flee. Full design is in the section below.
-This is the last piece needed to make `random_encounter` a legitimate hunting loop with
-real RNG variance. Without it, every attempt meets the same Pokemon.
+### 1. ~~Flee-and-continue loop~~ ✅ DONE
+Implemented and verified end-to-end. 3 distinct PIDs in 3 attempts confirms real RNG variance.
+Timing-based (not checkpoint-based) — future improvement: replace fixed waits with
+`firered_battle_action_ready` callback checkpoint once address is known via debug_logging.
 
 ### 2. Shiny catch sequence *(Milestone 3 completion)*
 When a shiny is detected, the runner currently stops and reports — it does not catch.
@@ -75,6 +75,44 @@ overwrite) remain gated behind explicit confirmation policy.
 
 **Prerequisite:** steps 1–5 complete; battle/navigation control primitives designed first
 before any LLM wiring, so the tool surface is stable before the agent layer is added.
+
+---
+
+## 2026-03-07 (flee loop)
+
+**Status:** Flee-and-continue loop implemented and verified working in `worktrees/claude`.
+
+**Just finished:**
+- `config/models.py`: Added `max_flee_attempts: int = Field(default=5, ge=0)` to `RandomEncounterConfig`.
+- `methods/random_encounter_lua.py`: Passes `max_flee_attempts` and `flee_hp_threshold` in ATTEMPT request.
+- `scripts/mgba/random_encounter_worker.lua`:
+  - Added `persistentState` (module-level, survives across attempts): `canSkipLoadstate` flag.
+  - `prepare` stage: checks `canSkipLoadstate`; skips `loadStateFile` after a successful flee.
+  - `startNextAction` (when route_actions complete): non-shiny + HP above threshold → flee sequence instead of `completeWorker`.
+  - Added `readPlayerHp` helper (reads player HP/maxHP from WRAM for HP-threshold check).
+  - Flee stage machine:
+    - `flee_text_wait` (300 frames / 5s): waits for "A wild X appeared!" to render.
+    - `flee_text_dismiss` (A press): dismisses the dialog.
+    - `flee_menu_wait` (180 frames / 3s): waits for battle action menu to appear.
+    - `flee_nav_down` / `flee_nav_right` (8 frames each): navigates cursor to RUN (bottom-right of 2×2 menu).
+    - `flee_a_press` (8 frames A): selects RUN.
+    - `flee_result_wait` (60 frames): waits for "Got away safely!" or "Can't escape!".
+    - `flee_result_dismiss` (A press): dismisses result message.
+    - `flee_overworld_wait` (300 frames): polls `firered_overworld_ready`; detects faint via HP=0.
+    - `flee_retry_wait` (120 frames): covers enemy turn after failed flee; then retries via `flee_a_press`.
+  - On successful flee: sets `persistentState.canSkipLoadstate = true`; result sent to Python.
+  - On faint or max retries exceeded: `canSkipLoadstate` stays false; next attempt reloads savestate.
+- `presets/gen3/firered_random_encounter.yaml`: Added `max_flee_attempts: 5`; updated comments.
+- `agent.yaml`: Added `max_flee_attempts: 5`.
+- Tests: 4 new tests for `max_flee_attempts` config field. 76 passing.
+- Verified: 3/3 attempts succeeded, 3 distinct PIDs (real RNG variance confirmed).
+
+**Known timing debt:**
+- All flee waits are hardcoded frames (not checkpoint-based). Future: discover `firered_battle_action_ready`
+  callback2 address via `debug_logging: true` and add as a proper `wait_until` checkpoint.
+
+**Pending:**
+- Commit `worktrees/claude` changes.
 
 ---
 
