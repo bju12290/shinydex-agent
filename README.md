@@ -18,6 +18,14 @@ Install the package in editable mode:
 python -m pip install -e .[dev]
 ```
 
+If `uv` is available, prefer syncing the full worktree environment first:
+
+```powershell
+uv sync --all-extras
+```
+
+That is also a good first troubleshooting step when environment, dependency, or import resolution behavior looks wrong in a git worktree.
+
 Write a starter config:
 
 ```powershell
@@ -45,7 +53,7 @@ shinydex probe `
 
 `soft_reset_starter` attempt execution is Lua-only.
 
-1. Load `scripts/mgba/soft_reset_starter_worker.lua` inside mGBA's scripting UI.
+1. Auto-load the Lua worker bundle with `shinydex dev-restart` or load `scripts/mgba/soft_reset_starter_worker.lua` manually inside mGBA's scripting UI.
 2. Keep `emulator.lua_worker_host` / `emulator.lua_worker_port` aligned with the worker script. The defaults are `127.0.0.1:8765`.
 3. Run `shinydex probe --verify-lua-worker` to verify both `mGBA-http` and the Lua worker socket before starting a hunt.
 4. Tune `method.actions` against Lua timing only.
@@ -66,12 +74,22 @@ This "state gate + tap_until" pattern replaces timing-only button mashing and sh
 
 For Windows dev loops, use [scripts/dev/restart-mgba-dev.ps1](/c:/Users/Brian/Documents/shinydex-agent/scripts/dev/restart-mgba-dev.ps1).
 
-It force-stops the managed `mGBA` and `mGBA-http` processes, relaunches both, starts mGBA with a configured ROM + savestate, then opens the Scripting UI so you can load scripts manually from there.
+It force-stops the managed `mGBA` and `mGBA-http` processes, relaunches both, starts mGBA with a configured ROM + savestate, opens the Scripting UI, auto-loads a generated Lua bootstrap script, and waits for the HTTP bridge and Lua worker socket by default.
 
 Preferred entrypoint:
 
 ```powershell
 shinydex dev-restart
+```
+
+Pass explicit overrides when an agent needs a non-default dev setup:
+
+```powershell
+shinydex dev-restart `
+  --rom-path C:\roms\firered.gba `
+  --state-path C:\states\starter.ss1 `
+  --lua-script .\scripts\mgba\soft_reset_starter_worker.lua `
+  --lua-script .\scripts\mgba\mGBASocketServer.lua
 ```
 
 The CLI command shells out to the PowerShell helper. You can still run the script directly if needed:
@@ -80,4 +98,6 @@ The CLI command shells out to the PowerShell helper. You can still run the scrip
 powershell -ExecutionPolicy Bypass -File .\scripts\dev\restart-mgba-dev.ps1
 ```
 
-Edit the config block at the top of the script to change the ROM, savestate, or other dev settings.
+The script still has defaults for the common FireRed dev loop, but agents should prefer CLI flags over editing the PowerShell config block.
+
+In git worktrees, make sure the current worktree environment is synced before relying on `python -m shinydex_agent.cli ...`, otherwise imports may resolve to another checkout.

@@ -97,6 +97,7 @@ The command prints the rendered comparison to stdout (no file written).
 - `config/models.py`: Added `RandomEncounterConfig`; `AgentConfig.method` is now a Pydantic v2
   discriminated union (`SoftResetStarterConfig | RandomEncounterConfig`).
   Added `random_encounter_lua_worker_port` (default 8766) to `EmulatorConfig`.
+  Added `walk_until` action kind: holds B + alternates two direction buttons until checkpoint fires.
 - `methods/base.py`: Added `result_snapshot()` and `close()` as abstract methods.
 - `core/orchestrator.py`: Replaced hard-coded soft_reset_starter check with inline
   if/elif dispatch (preserves test patchability). Runner type annotation updated to `MethodRunner`.
@@ -105,16 +106,48 @@ The command prints the rendered comparison to stdout (no file written).
 - `methods/random_encounter_lua.py`: New `RandomEncounterLuaClient` — TCP socket client on
   port 8766, same protocol as SoftResetStarterLuaClient but encodes `route_actions`.
 - `scripts/mgba/random_encounter_worker.lua`: New Lua worker on port 8766. Full action
-  executor (wait/wait_until/tap_until/press). Reads encounter Pokemon from `ENEMY_PROFILES`
-  (addresses marked TODO; verify via debug_logging). New `firered_in_wild_battle` checkpoint.
-- `presets/gen3/firered_random_encounter.yaml`: New preset for FireRed wild encounter hunting.
-- Tests: 9 new tests (3 config, 1 orchestrator dispatch, 6 runner).
+  executor (wait/wait_until/tap_until/walk_until/press). `walk_until` holds B | dir every frame,
+  alternates direction on tap_interval_frames. Reads encounter Pokemon from `ENEMY_PROFILES`
+  (addresses marked TODO; verify via debug_logging). `firered_in_wild_battle` checkpoint.
+- `config/load.py`: Resolves relative `state_path` fields against config file directory (not CWD).
+- `presets/gen3/firered_random_encounter.yaml`: Preset using `walk_until` for FireRed encounter hunting.
+- Tests: new tests for walk_until validation, config, orchestrator dispatch, and runner.
 - Verification: `64 passed` (main repo venv against worktrees/claude/tests/).
 
 **Active worktrees:**
 - `worktrees/claude` (current work; pending merge)
 
 ---
+
+## 2026-03-06
+
+**Status:** Completed dev-restart automation update in `worktrees/dev-restart-adjustments`.
+
+**Just finished:**
+- Updated `scripts/dev/restart-mgba-dev.ps1` so `shinydex dev-restart` no longer stops at manual Lua loading:
+  - resolves shared emulator assets from the main checkout when run from a sparse worktree
+  - auto-generates and loads `scripts/dev/_mgba_bootstrap.lua`
+  - auto-loads configured Lua scripts into mGBA
+  - waits for both `mGBA-http` and the Lua worker socket by default before returning
+- Added `shinydex dev-restart` CLI overrides: `--rom-path`, `--state-path`, `--lua-script` (repeatable),
+  `--base-url`, `--lua-worker-host`, `--lua-worker-port`, `--ready-timeout-seconds`, `--verify-ready/--no-verify-ready`
+- Added CLI tests covering the default and override invocation paths.
+- Updated `README.md` and `AGENTS.md` to reflect automated bootstrap flow.
+
+**Verification:** `11 passed` (test_cli.py). Live stack: FireRed loaded, bootstrap ran, probe returned ok.
+
+---
+
+## 2026-03-06
+
+**Status:** Completed CT-6 in `worktrees/shinydex-init-preset`.
+
+**Just finished:**
+- Added `shinydex compare <run_id_a> <run_id_b>` in `src/shinydex_agent/cli.py` with:
+  - two positional run IDs, `--workspace` option, `--json` flag
+  - `{"run_a": ..., "run_b": ..., "delta": ...}` JSON output
+- Added `render_compare_report(summary_a, summary_b)` in `src/shinydex_agent/core/reporting.py`.
+- Tests: `test_compare_renders_two_run_ids`, `test_render_compare_report_includes_delta_table`.
 
 ## 2026-03-06
 

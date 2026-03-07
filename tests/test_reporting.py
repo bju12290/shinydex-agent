@@ -9,7 +9,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from shinydex_agent.core.reporting import render_probe_report, write_probe_report
+from shinydex_agent.core.reporting import render_compare_report, render_probe_report, write_probe_report
 from shinydex_agent.core.reporting import render_run_report
 from shinydex_agent.core.run_context import RunContext
 
@@ -141,3 +141,38 @@ class ReportingTests(unittest.TestCase):
         self.assertIn("## Last High-Level Failure", report)
         self.assertIn("Reason: emulator_disconnected", report)
         self.assertIn("Diagnostic path: runs/run-123/memory/high_level_failure_0002.json", report)
+
+    def test_render_compare_report_includes_delta_table(self) -> None:
+        report = render_compare_report(
+            {
+                "run_id": "run-a",
+                "status": "completed",
+                "attempts_total": 10,
+                "attempts_succeeded_total": 9,
+                "failed_attempts_total": 1,
+                "attempt_failure_rate": 0.1,
+                "attempt_rate_per_min": 8.5,
+                "runtime_seconds": 70.0,
+                "shiny_found": False,
+                "distinct_pid_count": 9,
+                "duplicate_pid_count": 1,
+            },
+            {
+                "run_id": "run-b",
+                "status": "completed",
+                "attempts_total": 12,
+                "attempts_succeeded_total": 12,
+                "failed_attempts_total": 0,
+                "attempt_failure_rate": 0.0,
+                "attempt_rate_per_min": 10.0,
+                "runtime_seconds": 72.0,
+                "shiny_found": True,
+                "distinct_pid_count": 12,
+                "duplicate_pid_count": 0,
+            },
+        )
+
+        self.assertIn("Run A: run-a", report)
+        self.assertIn("Run B: run-b", report)
+        self.assertIn("| attempts_total | 10 | 12 | 2.0 |", report)
+        self.assertIn("| shiny_found | False | True | changed |", report)

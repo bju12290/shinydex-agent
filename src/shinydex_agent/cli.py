@@ -6,14 +6,14 @@ import platform
 import subprocess
 import time
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import typer
 
 from shinydex_agent.config.defaults import build_default_config, render_default_config_yaml
 from shinydex_agent.config.load import load_config
 from shinydex_agent.core.orchestrator import Orchestrator
-from shinydex_agent.core.reporting import render_run_report, write_probe_report
+from shinydex_agent.core.reporting import render_compare_report, render_run_report, write_probe_report
 from shinydex_agent.core.run_context import RunContext
 from shinydex_agent.core.status import read_status
 from shinydex_agent.core.timeline import TimelineEvent, append_timeline_event
@@ -79,6 +79,75 @@ def _print_status_snapshot(snapshot: dict, *, json_output: bool) -> None:
     typer.echo(f"Report: {snapshot['report_path']}")
 
 
+def _build_compare_delta(summary_a: dict, summary_b: dict) -> dict:
+    metric_keys = [
+        "status",
+        "attempts_total",
+        "attempts_succeeded_total",
+        "failed_attempts_total",
+        "attempt_failure_rate",
+        "attempt_rate_per_min",
+        "runtime_seconds",
+        "shiny_found",
+        "distinct_pid_count",
+        "duplicate_pid_count",
+    ]
+    delta: dict[str, object] = {}
+    for key in metric_keys:
+        value_a = summary_a.get(key)
+        value_b = summary_b.get(key)
+        if isinstance(value_a, bool) and isinstance(value_b, bool):
+            delta[key] = {"from": value_a, "to": value_b, "changed": value_a != value_b}
+            continue
+        if isinstance(value_a, str) and isinstance(value_b, str):
+            delta[key] = {"from": value_a, "to": value_b, "changed": value_a != value_b}
+            continue
+        if isinstance(value_a, (int, float)) and isinstance(value_b, (int, float)):
+            delta[key] = round(float(value_b) - float(value_a), 4)
+            continue
+        delta[key] = {"from": value_a, "to": value_b}
+    return delta
+
+
+def _build_dev_restart_command(
+    *,
+    script_path: Path,
+    rom_path: Optional[Path],
+    state_path: Optional[Path],
+    lua_script_paths: Optional[List[Path]],
+    base_url: Optional[str],
+    lua_worker_host: Optional[str],
+    lua_worker_port: Optional[int],
+    ready_timeout_seconds: Optional[int],
+    verify_ready: bool,
+) -> list[str]:
+    command = [
+        "powershell",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(script_path),
+    ]
+    if rom_path is not None:
+        command.extend(["-RomPath", str(rom_path)])
+    if state_path is not None:
+        command.extend(["-StatePath", str(state_path)])
+    if lua_script_paths:
+        command.append("-LuaScriptPath")
+        command.extend(str(lua_script_path) for lua_script_path in lua_script_paths)
+    if base_url is not None:
+        command.extend(["-BaseUrl", base_url])
+    if lua_worker_host is not None:
+        command.extend(["-LuaWorkerHost", lua_worker_host])
+    if lua_worker_port is not None:
+        command.extend(["-LuaWorkerPort", str(lua_worker_port)])
+    if ready_timeout_seconds is not None:
+        command.extend(["-ReadyTimeoutSeconds", str(ready_timeout_seconds)])
+    if not verify_ready:
+        command.append("-NoVerifyReady")
+    return command
+
+
 @app.command()
 def init(
     output: Path = typer.Option(Path("agent.yaml"), help="Where to write the starter config."),
@@ -95,8 +164,34 @@ def init(
 
 
 @app.command("dev-restart")
-def dev_restart() -> None:
-    """Restart the local mGBA dev stack and open the Scripting window."""
+def dev_restart(
+    rom_path: Optional[Path] = typer.Option(None, help="Override the ROM path used for the restart."),
+    state_path: Optional[Path] = typer.Option(None, help="Override the savestate path used for the restart."),
+    lua_script: Optional[List[Path]] = typer.Option(
+        None,
+        "--lua-script",
+        help="Lua script to auto-load after mGBA starts. Repeat the option to load multiple scripts in order.",
+    ),
+    base_url: Optional[str] = typer.Option(None, help="Override the mGBA-http base URL used for ready checks."),
+    lua_worker_host: Optional[str] = typer.Option(None, help="Override the Lua worker host used for ready checks."),
+    lua_worker_port: Optional[int] = typer.Option(
+        None,
+        min=1,
+        max=65535,
+        help="Override the Lua worker port used for ready checks.",
+    ),
+    ready_timeout_seconds: Optional[int] = typer.Option(
+        None,
+        min=1,
+        help="Override the time spent waiting for mGBA-http and the Lua worker to become reachable.",
+    ),
+    verify_ready: bool = typer.Option(
+        True,
+        "--verify-ready/--no-verify-ready",
+        help="Wait for the HTTP bridge and Lua worker socket before returning.",
+    ),
+) -> None:
+    """Restart the local mGBA dev stack and auto-load the configured Lua scripts."""
 
     if platform.system() != "Windows":
         typer.echo("shinydex dev-restart is only supported on Windows.", err=True)
@@ -107,14 +202,19 @@ def dev_restart() -> None:
         raise typer.Exit(code=1)
 
     try:
+        command = _build_dev_restart_command(
+            script_path=DEV_RESTART_SCRIPT,
+            rom_path=rom_path,
+            state_path=state_path,
+            lua_script_paths=lua_script,
+            base_url=base_url,
+            lua_worker_host=lua_worker_host,
+            lua_worker_port=lua_worker_port,
+            ready_timeout_seconds=ready_timeout_seconds,
+            verify_ready=verify_ready,
+        )
         result = subprocess.run(
-            [
-                "powershell",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(DEV_RESTART_SCRIPT),
-            ],
+            command,
             cwd=REPO_ROOT,
             check=False,
         )
@@ -253,6 +353,43 @@ def report(
         return
 
     typer.echo(f"Report written to {report_path}")
+
+
+@app.command()
+def compare(
+    run_id_a: str = typer.Argument(..., help="First run ID to compare."),
+    run_id_b: str = typer.Argument(..., help="Second run ID to compare."),
+    workspace: Path = typer.Option(Path("runs"), help="Root folder for run artifacts."),
+    json_output: bool = typer.Option(False, "--json", help="Print comparison as JSON."),
+) -> None:
+    """Compare two past runs using their summary.json files."""
+
+    summary_path_a = workspace / run_id_a / "summary.json"
+    summary_path_b = workspace / run_id_b / "summary.json"
+    if not summary_path_a.exists():
+        typer.echo(f"No summary found for run {run_id_a} at {summary_path_a}", err=True)
+        raise typer.Exit(code=1)
+    if not summary_path_b.exists():
+        typer.echo(f"No summary found for run {run_id_b} at {summary_path_b}", err=True)
+        raise typer.Exit(code=1)
+
+    summary_a = json.loads(summary_path_a.read_text(encoding="utf-8"))
+    summary_b = json.loads(summary_path_b.read_text(encoding="utf-8"))
+
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "run_a": summary_a,
+                    "run_b": summary_b,
+                    "delta": _build_compare_delta(summary_a, summary_b),
+                },
+                indent=2,
+            )
+        )
+        return
+
+    typer.echo(render_compare_report(summary_a, summary_b))
 
 
 @app.command()
