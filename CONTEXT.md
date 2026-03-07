@@ -12,15 +12,6 @@
 > Delegated to Codex. I own design and review; Codex owns execution.
 > Each task includes files to touch and a verify step. Run `pytest` after every task.
 
-### CT-5: Add preset validation test *(small)*
-**File:** `tests/test_config.py`
-**Change:** Add a test that calls `load_config(REPO_ROOT / "presets/gen3/firered_soft_reset.yaml")`
-and asserts: no exception, `config.project.game_id == "pokemon_firered_us"`,
-`config.method.kind == "soft_reset_starter"`, `config.policy.runtime_limit_hours == 12.0`.
-**Note:** Resolve `REPO_ROOT` as `Path(__file__).resolve().parents[1]`.
-
----
-
 ### CT-6: `shinydex compare <run_id_a> <run_id_b>` command *(medium)*
 **Why:** Listed in design.md as a planned command; infra already exists.
 **Files:**
@@ -97,6 +88,33 @@ The command prints the rendered comparison to stdout (no file written).
 
 ## Open Issues (carry forward until resolved)
 - worktrees/claude venv not set up with uv (user noted); tests run against main repo venv
+
+## 2026-03-06
+
+**Status:** Milestone 3 infrastructure + `random_encounter` method in `worktrees/claude`.
+
+**Just finished:**
+- `config/models.py`: Added `RandomEncounterConfig`; `AgentConfig.method` is now a Pydantic v2
+  discriminated union (`SoftResetStarterConfig | RandomEncounterConfig`).
+  Added `random_encounter_lua_worker_port` (default 8766) to `EmulatorConfig`.
+- `methods/base.py`: Added `result_snapshot()` and `close()` as abstract methods.
+- `core/orchestrator.py`: Replaced hard-coded soft_reset_starter check with inline
+  if/elif dispatch (preserves test patchability). Runner type annotation updated to `MethodRunner`.
+- `methods/random_encounter.py`: New `RandomEncounterRunner` — full loop, recovery, health
+  check, sentinel stop, shiny detection, party maintenance stub.
+- `methods/random_encounter_lua.py`: New `RandomEncounterLuaClient` — TCP socket client on
+  port 8766, same protocol as SoftResetStarterLuaClient but encodes `route_actions`.
+- `scripts/mgba/random_encounter_worker.lua`: New Lua worker on port 8766. Full action
+  executor (wait/wait_until/tap_until/press). Reads encounter Pokemon from `ENEMY_PROFILES`
+  (addresses marked TODO; verify via debug_logging). New `firered_in_wild_battle` checkpoint.
+- `presets/gen3/firered_random_encounter.yaml`: New preset for FireRed wild encounter hunting.
+- Tests: 9 new tests (3 config, 1 orchestrator dispatch, 6 runner).
+- Verification: `64 passed` (main repo venv against worktrees/claude/tests/).
+
+**Active worktrees:**
+- `worktrees/claude` (current work; pending merge)
+
+---
 
 ## 2026-03-06
 

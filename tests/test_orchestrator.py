@@ -148,6 +148,17 @@ class _SentinelStoppedRunner(_StoppedRunner):
         return {**self._result, "stop_requested": True}
 
 
+class _RandomEncounterRunner(_StoppedRunner):
+    """Fake runner for random_encounter dispatch tests."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._result = {**self._result, "method_kind": "random_encounter"}
+
+    def run(self) -> dict:
+        return {**self._result, "stop_requested": False}
+
+
 class _Namespace:
     def __init__(self, **kwargs) -> None:
         for key, value in kwargs.items():
@@ -186,6 +197,39 @@ class _FakeConfig:
                 "party_slot": self.method.party_slot,
                 "jitter_frames_min": self.method.jitter_frames_min,
                 "jitter_frames_max": self.method.jitter_frames_max,
+            },
+            "policy": {
+                "attempt_limit": self.policy.attempt_limit,
+                "runtime_limit_hours": self.policy.runtime_limit_hours,
+                "attempt_failure_recovery_limit": self.policy.attempt_failure_recovery_limit,
+                "progress_stall_timeout_seconds": self.policy.progress_stall_timeout_seconds,
+                "high_level_recovery_limit": self.policy.high_level_recovery_limit,
+            },
+            "storage": {"root": str(self.storage.root), "db": str(self.storage.db)},
+        }
+
+
+class _FakeREConfig(_FakeConfig):
+    """Fake config with method.kind == random_encounter for dispatch tests."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.method = _Namespace(
+            kind="random_encounter",
+            target_label=None,
+            state_path=None,
+            party_slot=1,
+        )
+
+    def model_dump(self, mode: str = "json") -> dict:
+        return {
+            "project": {"game_id": self.project.game_id},
+            "emulator": {"base_url": self.emulator.base_url, "rom_path": None, "state_path": None},
+            "method": {
+                "kind": "random_encounter",
+                "target_label": None,
+                "state_path": None,
+                "party_slot": self.method.party_slot,
             },
             "policy": {
                 "attempt_limit": self.policy.attempt_limit,
@@ -250,3 +294,20 @@ class OrchestratorTests(unittest.TestCase):
             runs = list_runs(config.storage.db, limit=5)
             self.assertEqual(runs[0].status, "stopped")
             self.assertEqual(runs[0].attempts_total, 1)
+
+    def test_dispatches_random_encounter_runner(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            config = _FakeREConfig(Path(temp_dir))
+            with patch("shinydex_agent.core.orchestrator.MgbaHttpAdapter", _FakeAdapter), patch(
+                "shinydex_agent.core.orchestrator.RandomEncounterRunner", _RandomEncounterRunner
+            ):
+                result = Orchestrator(config=config).run()
+
+            summary = result["summary"]
+            self.assertEqual(summary["method_kind"], "random_encounter")
+            self.assertEqual(summary["status"], "completed")
+            self.assertEqual(summary["attempts_total"], 1)
+
+            runs = list_runs(config.storage.db, limit=5)
+            self.assertEqual(runs[0].status, "completed")
+            self.assertEqual(runs[0].method_kind, "random_encounter")

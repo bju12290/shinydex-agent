@@ -12,3 +12,11 @@ class MethodRunner(ABC):
     @abstractmethod
     def run(self) -> dict[str, Any]:
         raise NotImplementedError
+
+    @abstractmethod
+    def result_snapshot(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def close(self) -> None:
+        raise NotImplementedError

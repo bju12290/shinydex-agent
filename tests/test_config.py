@@ -10,7 +10,12 @@ if str(SRC) not in sys.path:
 
 from shinydex_agent.config.defaults import build_default_config, render_default_config_yaml
 from shinydex_agent.config.load import load_config
-from shinydex_agent.config.models import InputActionConfig, PolicyConfig, SoftResetStarterConfig
+from shinydex_agent.config.models import (
+    InputActionConfig,
+    PolicyConfig,
+    RandomEncounterConfig,
+    SoftResetStarterConfig,
+)
 
 
 class ConfigTests(unittest.TestCase):
@@ -20,6 +25,30 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.project.game_id, "pokemon_firered_us")
         self.assertEqual(config.method.kind, "soft_reset_starter")
         self.assertEqual(config.policy.runtime_limit_hours, 12.0)
+
+    def test_firered_random_encounter_preset_loads(self) -> None:
+        config = load_config(REPO_ROOT / "presets/gen3/firered_random_encounter.yaml")
+
+        self.assertIsInstance(config.method, RandomEncounterConfig)
+        self.assertEqual(config.project.game_id, "pokemon_firered_us")
+        self.assertEqual(config.method.kind, "random_encounter")
+        self.assertEqual(config.policy.runtime_limit_hours, 12.0)
+        self.assertGreaterEqual(len(config.method.route_actions), 1)
+
+    def test_random_encounter_config_discriminated_union(self) -> None:
+        from shinydex_agent.config.models import AgentConfig
+        config = AgentConfig(method=RandomEncounterConfig(
+            route_actions=[InputActionConfig(kind="tap", button="Up", repeat=4)],
+        ))
+        self.assertIsInstance(config.method, RandomEncounterConfig)
+        self.assertEqual(config.method.kind, "random_encounter")
+        self.assertEqual(config.method.heal_strategy, "none")
+
+    def test_soft_reset_config_still_default(self) -> None:
+        from shinydex_agent.config.models import AgentConfig
+        config = AgentConfig()
+        self.assertIsInstance(config.method, SoftResetStarterConfig)
+        self.assertEqual(config.method.kind, "soft_reset_starter")
 
     def test_default_config_round_trip(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -90,6 +119,29 @@ class ConfigTests(unittest.TestCase):
     def test_tap_interval_frames_minimum(self) -> None:
         with self.assertRaises(ValueError):
             InputActionConfig(kind="tap_until", button="A", checkpoint="firered_overworld_ready", tap_interval_frames=0)
+
+    def test_walk_until_accepts_two_buttons_and_checkpoint(self) -> None:
+        action = InputActionConfig(
+            kind="walk_until",
+            buttons=["Up", "Down"],
+            checkpoint="firered_in_wild_battle",
+            duration_frames=18000,
+            tap_interval_frames=20,
+        )
+        self.assertEqual(action.buttons, ["Up", "Down"])
+        self.assertEqual(action.checkpoint, "firered_in_wild_battle")
+
+    def test_walk_until_rejects_single_button_field(self) -> None:
+        with self.assertRaises(ValueError):
+            InputActionConfig(kind="walk_until", button="Up", checkpoint="firered_in_wild_battle")
+
+    def test_walk_until_rejects_wrong_button_count(self) -> None:
+        with self.assertRaises(ValueError):
+            InputActionConfig(kind="walk_until", buttons=["Up"], checkpoint="firered_in_wild_battle")
+
+    def test_walk_until_requires_checkpoint(self) -> None:
+        with self.assertRaises(ValueError):
+            InputActionConfig(kind="walk_until", buttons=["Up", "Down"])
 
     def test_jitter_range_rejects_inverted_bounds(self) -> None:
         with self.assertRaises(ValueError):

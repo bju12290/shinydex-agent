@@ -10,6 +10,8 @@ from shinydex_agent.core.reporting import write_run_report
 from shinydex_agent.core.run_context import RunContext
 from shinydex_agent.core.timeline import TimelineEvent, append_timeline_event
 from shinydex_agent.emulator.mgba_http import MgbaHttpAdapter
+from shinydex_agent.methods.base import MethodRunner
+from shinydex_agent.methods.random_encounter import RandomEncounterRunner
 from shinydex_agent.methods.soft_reset_starter import SoftResetStarterRunner
 from shinydex_agent.storage.db import store_attempts, store_run
 from shinydex_agent.storage.models import AttemptRecord, RunRecord
@@ -37,7 +39,7 @@ class Orchestrator:
         result = self._empty_result()
         status = "failed"
         error_message: str | None = None
-        runner: SoftResetStarterRunner | None = None
+        runner: MethodRunner | None = None
         exception_to_raise: Exception | None = None
 
         try:
@@ -64,10 +66,14 @@ class Orchestrator:
                 "checksum": probe.checksum,
             }
 
-            if self.config.method.kind != "soft_reset_starter":
-                raise ValueError(f"Unsupported method kind {self.config.method.kind}")
+            if self.config.method.kind == "soft_reset_starter":
+                runner_cls: type[MethodRunner] = SoftResetStarterRunner
+            elif self.config.method.kind == "random_encounter":
+                runner_cls = RandomEncounterRunner
+            else:
+                raise ValueError(f"Unsupported method kind: {self.config.method.kind!r}")
 
-            runner = SoftResetStarterRunner(
+            runner = runner_cls(
                 config=self.config,
                 emulator=adapter,
                 run_context=run_context,
@@ -241,8 +247,8 @@ class Orchestrator:
             "method_kind": self.config.method.kind,
             "target_label": self.config.method.target_label,
             "party_slot": self.config.method.party_slot,
-            "jitter_frames_min": self.config.method.jitter_frames_min,
-            "jitter_frames_max": self.config.method.jitter_frames_max,
+            "jitter_frames_min": getattr(self.config.method, "jitter_frames_min", 0),
+            "jitter_frames_max": getattr(self.config.method, "jitter_frames_max", 0),
             "attempts_total": 0,
             "attempts_succeeded_total": 0,
             "failed_attempts_total": 0,
