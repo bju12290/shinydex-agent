@@ -20,6 +20,10 @@
 --   PROFILES[game_id].enemyPartyAddress — the address of gEnemyParty in WRAM.
 --   Marked TODO for each game; verify via debug_logging + memory inspection.
 
+local _src = debug.getinfo(1, "S").source:gsub("^@", "")
+local _dir = _src:match("^(.*[/\\])") or ""
+local FireredUtils = dofile(_dir .. "firered_utils.lua")
+
 local server = nil
 local client = nil
 local clientBuffer = ""
@@ -767,6 +771,7 @@ local function initializeWorker(payload)
 		fleeEncountered = nil,
 		fleeAttempts = 0,
 		fleeNavigated = false,
+		recoveryMode = false,
 	}
 	workerLog(
 		"initializeWorker attempt=" .. tostring(worker.attempt) ..
@@ -842,11 +847,27 @@ local function startNextAction()
 	end
 	local action = worker.actions[worker.actionIndex]
 	if not action then
+		-- Recovery actions complete: soft reset navigated back to overworld; finish the attempt.
+		if worker.recoveryMode then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " soft reset recovery complete; overworld reached")
+			persistentState.canSkipLoadstate = true
+			completeWorker(worker.fleeEncountered)
+			return
+		end
 		-- All route_actions complete: read the wild encounter Pokemon.
 		debugLog("frame=" .. tostring(emu:currentFrame()) .. " route_actions complete; reading encounter Pokemon")
 		local ok, result = pcall(readEncounterPokemon, worker.gameId, worker.partySlot)
 		if not ok then
 			failWorker("readEncounterPokemon failed: " .. tostring(result))
+			return
+		end
+		if result.level == 0 or result.species == 0 or result.maxHp == 0 then
+			failWorker(
+				"Encounter data is invalid (level=" .. tostring(result.level) ..
+				" species=" .. tostring(result.species) ..
+				" maxHp=" .. tostring(result.maxHp) ..
+				"); firered_in_wild_battle fired prematurely"
+			)
 			return
 		end
 		-- If flee is configured and encounter is not shiny, flee rather than reloading savestate.
@@ -1205,9 +1226,8 @@ local function processWorkerFrame()
 		-- Faint detected: HP is 0.
 		local hp = readPlayerHp(worker.gameId, worker.partySlot)
 		if hp ~= nil and hp == 0 then
-			debugLog("frame=" .. tostring(emu:currentFrame()) .. " flee: player fainted; will loadstate next attempt")
-			persistentState.canSkipLoadstate = false
-			completeWorker(worker.fleeEncountered)
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " flee: player fainted; soft resetting")
+			worker.stage = "flee_soft_reset"
 			return
 		end
 		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
@@ -1219,9 +1239,8 @@ local function processWorkerFrame()
 				" flee attempt " .. tostring(worker.fleeAttempts) .. " timed out"
 			)
 			if worker.fleeAttempts >= worker.maxFleeAttempts then
-				debugLog("frame=" .. tostring(emu:currentFrame()) .. " max flee attempts reached; will loadstate next attempt")
-				persistentState.canSkipLoadstate = false
-				completeWorker(worker.fleeEncountered)
+				debugLog("frame=" .. tostring(emu:currentFrame()) .. " max flee attempts reached; soft resetting")
+				worker.stage = "flee_soft_reset"
 				return
 			end
 			-- Wait for "Can't escape!" message to clear, then retry.
@@ -1240,6 +1259,28 @@ local function processWorkerFrame()
 			worker.stage = "flee_a_press"
 			worker.stageFramesRemaining = 3
 		end
+		return
+	end
+
+	-- Soft reset recovery: entered when the player faints or flee retries are exhausted.
+	-- Calls emu:reset(), swaps the action queue to the shared FireRed menu-navigation sequence
+	-- (title → main menu → overworld), and sets recoveryMode so that when actions complete
+	-- completeWorker is called instead of reading the enemy party.
+	if worker.stage == "flee_soft_reset" then
+		emu:setKeys(0)
+		debugLog("frame=" .. tostring(emu:currentFrame()) .. " soft reset: calling emu:reset()")
+		emu:reset()
+		local recoveryActions = {}
+		FireredUtils.appendFireRedMenuSequence(recoveryActions)
+		-- Stability wait: tap_until firered_overworld_ready may fire on a transient callback
+		-- during the Continue loading sequence. 180 frames (3s) ensures the overworld is fully
+		-- settled before completeWorker fires and the next attempt's walk_until begins checking.
+		FireredUtils.appendAction(recoveryActions, "wait", "", {}, 180, 1)
+		worker.actions = recoveryActions
+		worker.actionIndex = 1
+		worker.repeatIndex = 0
+		worker.recoveryMode = true
+		worker.stage = "next_action"
 		return
 	end
 

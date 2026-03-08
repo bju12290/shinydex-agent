@@ -1,3 +1,7 @@
+local _src = debug.getinfo(1, "S").source:gsub("^@", "")
+local _dir = _src:match("^(.*[/\\])") or ""
+local FireredUtils = dofile(_dir .. "firered_utils.lua")
+
 local server = nil
 local client = nil
 local clientBuffer = ""
@@ -384,16 +388,9 @@ local function buttonMask(buttons)
 	return mask
 end
 
-local function appendAction(target, kind, button, buttons, durationFrames, repeatCount)
-	table.insert(target, {
-		kind = kind,
-		button = button,
-		buttons = buttons,
-		checkpoint = nil,
-		durationFrames = durationFrames,
-		repeatCount = repeatCount,
-	})
-end
+local appendAction = FireredUtils.appendAction
+local appendTapUntilAction = FireredUtils.appendTapUntilAction
+local appendFireRedMenuSequence = FireredUtils.appendFireRedMenuSequence
 
 local function appendWaitUntilAction(target, checkpoint, durationFrames, repeatCount)
 	table.insert(target, {
@@ -405,26 +402,6 @@ local function appendWaitUntilAction(target, checkpoint, durationFrames, repeatC
 		durationFrames = durationFrames,
 		repeatCount = repeatCount,
 	})
-end
-
-local function appendTapUntilAction(target, checkpoint, button, durationFrames, tapIntervalFrames)
-	table.insert(target, {
-		kind = "tap_until",
-		button = button,
-		buttons = {},
-		checkpoint = checkpoint,
-		tapIntervalFrames = tapIntervalFrames,
-		durationFrames = durationFrames,
-		repeatCount = 1,
-	})
-end
-
-local function appendFireRedMenuSequence(target)
-	-- Drive each transition by state, while tolerating swallowed inputs during startup.
-	appendTapUntilAction(target, "firered_title_input_ready", "A", 3600, 8)
-	appendTapUntilAction(target, "firered_main_menu_input_ready", "A", 1200, 8)
-	appendTapUntilAction(target, "firered_overworld_ready", "A", 2400, 8)
-	appendAction(target, "tap", "B", {}, 2, 1)
 end
 
 local function expandActions(rawActions, jitterFrames, softResetIncludesMenuSequence, gameId)

@@ -8,7 +8,7 @@ ShinyDex Agent is a local automation runner for emulator-driven Pokemon shiny hu
 
 Current scope:
 - Gen 3 / mGBA-first
-- Lua-backed `soft_reset_starter` hunting
+- Lua-backed `soft_reset_starter` and `random_encounter` hunting
 - Python orchestration, artifact generation, reporting, and storage
 
 ## Tech Stack
@@ -37,7 +37,7 @@ Important docs:
 
 This is the most important repo invariant.
 
-- `soft_reset_starter` attempt execution is Lua-only.
+- All method attempt execution (`soft_reset_starter`, `random_encounter`) is Lua-only.
 - Python must not maintain a parallel attempt executor with separate timing semantics.
 - Lua is the single source of truth for per-attempt frame timing and input order.
 - Python is responsible for:
@@ -49,8 +49,12 @@ This is the most important repo invariant.
 
 Relevant files:
 - [soft_reset_starter_worker.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/soft_reset_starter_worker.lua)
+- [random_encounter_worker.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/random_encounter_worker.lua)
+- [firered_utils.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/firered_utils.lua) — shared FireRed helper; both workers load it via `dofile` at startup; must be in the same directory as the workers
 - [soft_reset_starter.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/soft_reset_starter.py)
 - [soft_reset_starter_lua.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/soft_reset_starter_lua.py)
+- [random_encounter.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/random_encounter.py)
+- [random_encounter_lua.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/random_encounter_lua.py)
 
 Do not reintroduce the removed Python attempt executor.
 
@@ -299,6 +303,8 @@ High-signal files for most changes:
   - [soft_reset_starter_lua.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/soft_reset_starter_lua.py)
 - Lua:
   - [soft_reset_starter_worker.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/soft_reset_starter_worker.lua)
+  - [random_encounter_worker.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/random_encounter_worker.lua)
+  - [firered_utils.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/firered_utils.lua)
   - [mGBASocketServer.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/mGBASocketServer.lua)
 - Storage:
   - [db.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/storage/db.py)
@@ -315,8 +321,14 @@ High-signal files for most changes:
 
 ## If You Need To Change Lua Behavior
 
-When modifying Lua worker behavior, check both:
+When modifying `soft_reset_starter` Lua worker behavior, check both:
 - Python protocol expectations in [soft_reset_starter_lua.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/soft_reset_starter_lua.py)
 - Worker-side socket lifecycle in [soft_reset_starter_worker.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/soft_reset_starter_worker.lua)
 
-Protocol drift between those two files is a common failure source.
+When modifying `random_encounter` Lua worker behavior, check both:
+- Python protocol expectations in [random_encounter_lua.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/methods/random_encounter_lua.py)
+- Worker-side socket lifecycle in [random_encounter_worker.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/random_encounter_worker.lua)
+
+If changing shared FireRed helpers (menu navigation, action queue), update [firered_utils.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/firered_utils.lua) and verify both workers still behave correctly.
+
+Protocol drift between Python and Lua files is a common failure source.
