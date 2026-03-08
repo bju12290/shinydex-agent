@@ -12,12 +12,7 @@
 
 Ordered by dependency. Each item unblocks the next.
 
-### 1. ~~Flee-and-continue loop~~ ✅ DONE
-Implemented and verified end-to-end. 3 distinct PIDs in 3 attempts confirms real RNG variance.
-Timing-based (not checkpoint-based) — future improvement: replace fixed waits with
-`firered_battle_action_ready` callback checkpoint once address is known via debug_logging.
-
-### 2. Shiny catch sequence *(Milestone 3 completion)*
+### 1. Shiny catch sequence *(Milestone 3 completion)*
 When a shiny is detected, the runner currently stops and reports — it does not catch.
 Add an optional `catch_on_shiny: true` config flag that drives a ball-throw sequence
 in Lua after the shiny flag fires. Ball selection (first usable ball in bag) and
@@ -25,7 +20,7 @@ catch confirmation belong in Lua; Python just checks the post-catch party snapsh
 This makes the loop self-completing: find shiny → catch → save → report.
 **Prerequisite:** flee loop (so we understand the battle action menu navigation already).
 
-### 3. Party/inventory maintenance *(Milestone 3 completion)*
+### 2. Party/inventory maintenance *(Milestone 3 completion)*
 For long RE runs, the player's Pokemon will take chip damage from turns where flee fails.
 Add a `heal_strategy: pokemon_center` path: after a flee attempt exhausts `max_flee_attempts`
 and falls back to a loadstate, or when HP drops below `heal_hp_threshold`, navigate to the
@@ -33,14 +28,14 @@ nearest Pokecenter before resuming grass walking. This is Lua-owned navigation (
 center, interact, heal, walk back). Config drives the center coordinates/route.
 **Prerequisite:** flee loop (defines when heal triggers).
 
-### 4. Shinydex tracking *(Milestone 4 start)*
+### 3. Shinydex tracking *(Milestone 4 start)*
 Persist which shinies have been caught to a `shinydex.db` or table in `runs.db`.
 Track the obtainable shiny set per `game_id` (hardcoded list per ROM version — not AI).
 Add `shinydex status` CLI command: shows caught vs obtainable count, last caught, next target.
 This is the data foundation for the planner.
 **Prerequisite:** catch sequence (need a reliable "caught" signal to record).
 
-### 5. Rule-based planner *(Milestone 4 — accessible-pool scope only)*
+### 4. Rule-based planner *(Milestone 4 — accessible-pool scope only)*
 After a shiny is caught, the planner selects the next target from the pool the user can
 already reach on their save file. Rule-based: rank uncaught obtainable shinies by encounter
 rate, rarity, or user-defined priority. Write a `shinydex plan` CLI command that prints the
@@ -49,7 +44,7 @@ recommended next target and the preset to use. LLM is optional and additive late
 The planner does NOT unlock new areas or progress the story — that is step 6+.
 **Prerequisite:** shinydex tracking (needs the caught/obtainable data to reason over).
 
-### 6+. Game progression agent *(Milestone 5 — major scope expansion)*
+### 5+. Game progression agent *(Milestone 5 — major scope expansion)*
 To hunt from a fresh save or reach late-game targets, the agent needs to actually play the
 game. This is a fundamentally different problem from hunting and represents roughly as much
 work as steps 1–5 combined.
@@ -75,6 +70,34 @@ overwrite) remain gated behind explicit confirmation policy.
 
 **Prerequisite:** steps 1–5 complete; battle/navigation control primitives designed first
 before any LLM wiring, so the tool surface is stable before the agent layer is added.
+
+---
+
+## 2026-03-08 (shared Lua helper + soft reset fallback)
+
+**Status:** Soft reset fallback fully working in `worktrees/claude`. Flee loop + soft reset verified end-to-end: 3/3 attempts succeeded, 0 failures, 0 recoveries.
+
+**Just finished:**
+- `scripts/mgba/firered_utils.lua` (new): shared helper module loaded via `dofile` by both workers.
+  - `appendAction`, `appendTapUntilAction`, `appendFireRedMenuSequence` — single source of truth for the FireRed reset navigation sequence.
+- `scripts/mgba/soft_reset_starter_worker.lua`: removed 3 duplicated local action-builder functions; loads `firered_utils.lua` via `debug.getinfo` path resolution; aliases shared functions locally.
+- `scripts/mgba/random_encounter_worker.lua`:
+  - Loads `firered_utils.lua` via `dofile`.
+  - Added `worker.recoveryMode = false` field.
+  - `flee_soft_reset` stage: replaces 6 custom reset stages with 7 lines — `emu:reset()`, populate recovery queue via `FireredUtils.appendFireRedMenuSequence` + 180-frame stability wait, set `recoveryMode = true`, go to `next_action`.
+  - `startNextAction` nil branch: if `recoveryMode`, sets `canSkipLoadstate = true` and calls `completeWorker(fleeEncountered)` instead of reading enemy party.
+  - Zero-data guard: if `readEncounterPokemon` returns `level=0 / species=0 / maxHp=0`, calls `failWorker` instead of propagating a ghost result.
+  - Stability wait (180 frames): added after `appendFireRedMenuSequence` in `flee_soft_reset` to absorb transient callback2 state during Continue loading, preventing `firered_in_wild_battle` from firing prematurely on the next attempt.
+- `firered_utils.lua` also copied to main repo `scripts/mgba/` to keep it consistent with the updated `soft_reset_starter_worker.lua` there.
+
+**Verified flow:** encounter → (flee fails, no inputs) → soft reset → menu nav → 180f wait → overworld → completeWorker → skip savestate → walk → encounter → repeat. 3/3 attempts, 0 failures.
+
+**Known timing debt (next steps):**
+- All flee stage waits are hardcoded frames (not checkpoint-based). The correct fix is to discover the `firered_battle_action_ready` callback2 address via `debug_logging: true` during a live battle and replace each fixed wait with a proper `wait_until` checkpoint. This applies to: `flee_text_wait` (300f), `flee_menu_wait` (180f), `flee_result_wait` (60f), `flee_overworld_wait` (300f), `flee_retry_wait` (120f).
+
+**Pending:**
+- Commit `worktrees/claude` changes.
+- Replace hardcoded flee timing with memory-pointer checkpoints (see timing debt above).
 
 ---
 
