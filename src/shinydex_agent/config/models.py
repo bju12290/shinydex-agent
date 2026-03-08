@@ -163,6 +163,7 @@ class RandomEncounterConfig(BaseModel):
     target_label: Optional[str] = None
     route_actions: list[InputActionConfig] = Field(default_factory=list)
     max_steps_per_attempt: int = Field(default=3600, ge=1)
+    max_flee_attempts: int = Field(default=5, ge=0)
     heal_strategy: Literal["none", "potion", "pokemon_center"] = "none"
     heal_hp_threshold: float = Field(default=0.3, gt=0, le=1.0)
     capture_encounter_screenshot: bool = True

@@ -18,7 +18,12 @@
 #   Use debug_logging: true to discover the exact battle callback if needed.
 # - ENEMY_PROFILES in random_encounter_worker.lua contains the gEnemyParty address
 #   for each game. Verify it for your ROM version before running a long hunt.
-# - Each attempt reloads the savestate, so HP resets automatically (heal_strategy: none).
+# - max_flee_attempts: after each non-shiny encounter the Lua worker flees the battle
+#   and continues walking without reloading the savestate. This keeps the RNG advancing
+#   naturally. If flee is blocked max_flee_attempts times, the savestate reloads as a
+#   fallback. Set to 0 to always reload the savestate (old behavior, no RNG variance).
+# - heal_hp_threshold: if the player's HP fraction drops to or below this value, the
+#   flee is skipped and the savestate reloads instead (safety net for long runs).
 # - The route_actions below are a starting template; adjust walk count and checkpoint
 #   timeout for your specific map and encounter rate.
 
@@ -54,6 +59,7 @@ method:
       duration_frames: 18000
       tap_interval_frames: 20
   max_steps_per_attempt: 3600
+  max_flee_attempts: 5
   heal_strategy: none
   heal_hp_threshold: 0.3
   capture_encounter_screenshot: true

@@ -51,12 +51,19 @@ shinydex probe `
 
 ## Lua attempt execution
 
-`soft_reset_starter` attempt execution is Lua-only.
+Both `soft_reset_starter` and `random_encounter` attempt execution is Lua-only.
 
-1. Auto-load the Lua worker bundle with `shinydex dev-restart` or load `scripts/mgba/soft_reset_starter_worker.lua` manually inside mGBA's scripting UI.
-2. Keep `emulator.lua_worker_host` / `emulator.lua_worker_port` aligned with the worker script. The defaults are `127.0.0.1:8765`.
+| Method | Worker script | Default port |
+|---|---|---|
+| `soft_reset_starter` | `scripts/mgba/soft_reset_starter_worker.lua` | 8765 |
+| `random_encounter` | `scripts/mgba/random_encounter_worker.lua` | 8766 |
+
+Both workers depend on `scripts/mgba/firered_utils.lua`, which is loaded at runtime via `dofile`. Keep all three files in the same directory.
+
+1. Auto-load the Lua worker bundle with `shinydex dev-restart --config agent.yaml` (preferred) or load the worker script manually inside mGBA's scripting UI — `mGBASocketServer.lua` must always be loaded first.
+2. Keep `emulator.lua_worker_host` / `emulator.lua_worker_port` (or `random_encounter_lua_worker_port`) aligned with the worker script.
 3. Run `shinydex probe --verify-lua-worker` to verify both `mGBA-http` and the Lua worker socket before starting a hunt.
-4. Tune `method.actions` against Lua timing only.
+4. Tune `method.actions` / `method.route_actions` against Lua timing only.
 
 The Python runner orchestrates runs and artifacts, but one full attempt is executed inside mGBA Lua and reported back over the local socket.
 
