@@ -20,6 +20,7 @@ from shinydex_agent.core.status import read_status
 from shinydex_agent.core.timeline import TimelineEvent, append_timeline_event
 from shinydex_agent.emulator.errors import EmulatorError
 from shinydex_agent.emulator.mgba_http import MgbaHttpAdapter
+from shinydex_agent.methods.pointer_probe_client import PointerProbeClient, PROBE_PORT
 from shinydex_agent.methods.soft_reset_starter_lua import SoftResetStarterLuaClient
 from shinydex_agent.storage.db import get_stats, list_runs
 from shinydex_agent.utils.time import utc_now
@@ -394,6 +395,124 @@ def probe(
         typer.echo(f"Lua worker: {lua_worker_probe['host']}:{lua_worker_probe['port']} OK")
     if run_context is not None:
         typer.echo(f"Artifacts: {run_context.run_dir}")
+
+
+_PROBE_SCRIPT = REPO_ROOT / "scripts" / "dev" / "pointer_probe.lua"
+
+
+@app.command("probe-pointers")
+def probe_pointers(
+    config_path: Path = typer.Option(Path("agent.yaml"), "--config", help="Agent config to derive game_id, state_path, and route_actions from."),
+    passes: int = typer.Option(3, min=1, help="Number of passes to run for stability analysis."),
+    auto_restart: bool = typer.Option(
+        False,
+        "--auto-restart/--no-auto-restart",
+        help=(
+            "Restart mGBA and load the pointer probe script before connecting. "
+            "Equivalent to running: shinydex dev-restart --config ... --lua-script pointer_probe.lua"
+        ),
+    ),
+    probe_host: str = typer.Option("127.0.0.1", help="Pointer probe host."),
+    probe_port: int = typer.Option(PROBE_PORT, min=1, max=65535, help="Pointer probe port."),
+    connect_timeout_seconds: float = typer.Option(60.0, min=1.0, help="Seconds to wait for the probe to become reachable."),
+    json_output: bool = typer.Option(False, "--json", help="Print results as JSON (machine-readable for agents)."),
+    output: Optional[Path] = typer.Option(None, help="Write results to a JSON file in addition to stdout."),
+) -> None:
+    """Discover stable gMain.callback2 / task-function addresses for method checkpoints.
+
+    Loads the pointer probe into mGBA (optionally via --auto-restart), runs the method's
+    route_actions to trigger encounters, drives the flee sequence, and samples memory at
+    each timing boundary. After PASSES passes it prints a stability report and
+    copy-pasteable Lua stubs for isCheckpointSatisfied.
+
+    Typical agent workflow:
+
+        shinydex probe-pointers --config agent.yaml --passes 3 --auto-restart --json
+
+    Or two-step (restart separately to inspect mGBA first):
+
+        shinydex dev-restart --config agent.yaml \\
+            --lua-script scripts/mgba/mGBASocketServer.lua \\
+            --lua-script scripts/dev/pointer_probe.lua \\
+            --lua-worker-port 8767
+        shinydex probe-pointers --config agent.yaml --passes 3 --json
+    """
+    try:
+        config = load_config(config_path)
+    except Exception as exc:
+        typer.echo(f"Failed to load config {config_path}: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if auto_restart:
+        if platform.system() != "Windows":
+            typer.echo("--auto-restart is only supported on Windows.", err=True)
+            raise typer.Exit(code=1)
+        if not DEV_RESTART_SCRIPT.exists():
+            typer.echo(f"Dev restart script not found: {DEV_RESTART_SCRIPT}", err=True)
+            raise typer.Exit(code=1)
+        if not _PROBE_SCRIPT.exists():
+            typer.echo(f"Pointer probe script not found: {_PROBE_SCRIPT}", err=True)
+            raise typer.Exit(code=1)
+        connector = _MGBA_SCRIPTS_DIR / "mGBASocketServer.lua"
+        lua_scripts = [connector, _PROBE_SCRIPT]
+        command = _build_dev_restart_command(
+            script_path=DEV_RESTART_SCRIPT,
+            rom_path=None,
+            state_path=None,
+            lua_script_paths=lua_scripts,
+            base_url=None,
+            lua_worker_host=probe_host,
+            lua_worker_port=probe_port,
+            ready_timeout_seconds=None,
+            verify_ready=True,
+        )
+        try:
+            result = subprocess.run(command, cwd=REPO_ROOT, check=False)
+        except FileNotFoundError as exc:
+            typer.echo(f"Failed to launch PowerShell for dev restart: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        if result.returncode != 0:
+            raise typer.Exit(code=result.returncode)
+
+    client = PointerProbeClient(
+        host=probe_host,
+        port=probe_port,
+        timeout_seconds=connect_timeout_seconds,
+    )
+    try:
+        client.ping()
+        result_data = client.run_probe(config=config, passes=passes)
+    except Exception as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1)
+    finally:
+        client.close()
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(result_data, indent=2), encoding="utf-8")
+
+    if json_output:
+        typer.echo(json.dumps(result_data, indent=2))
+        return
+
+    typer.echo(f"Probe complete — {result_data['passes']} passes")
+    typer.echo("")
+    for name, cp in result_data["checkpoints"].items():
+        status = "STABLE" if cp["stable"] else "UNSTABLE"
+        cb2_str   = f"0x{cp['cb2']:08X}"  if cp["cb2"]  is not None else "none"
+        task_str  = f"0x{cp['task']:08X}" if cp["task"] is not None else "none"
+        state_str = str(cp["main_state"]) if cp["main_state"] is not None else "none"
+        typer.echo(f"  {name}: {status}  cb2={cb2_str}  task={task_str}  main_state={state_str}")
+
+    typer.echo("")
+    typer.echo("Proposed checkpoints (paste into isCheckpointSatisfied):")
+    for name, cp in result_data["checkpoints"].items():
+        if cp["proposed_lua"]:
+            typer.echo(cp["proposed_lua"])
+
+    if output is not None:
+        typer.echo(f"\nResults written to {output}")
 
 
 @app.command()

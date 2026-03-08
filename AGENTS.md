@@ -332,3 +332,32 @@ When modifying `random_encounter` Lua worker behavior, check both:
 If changing shared FireRed helpers (menu navigation, action queue), update [firered_utils.lua](/c:/Users/Brian/Documents/shinydex-agent/scripts/mgba/firered_utils.lua) and verify both workers still behave correctly.
 
 Protocol drift between Python and Lua files is a common failure source.
+
+## Dev Tools
+
+### `scripts/dev/pointer_probe.lua` — memory pointer discovery
+
+A standalone mGBA scripting tool for discovering stable `gMain.callback2` and task-function
+addresses. Load it in mGBA (Tools → Scripting) without mGBASocketServer — it has no TCP server.
+
+**Two modes** (set `PROBE_MODE` at the top of the file):
+
+- `"monitor"` — logs every callback2/task-set change with frame numbers. Use this when
+  you don't know the timing yet. L+R chord captures a labeled `MARK_N` snapshot.
+
+- `"sequence"` — runs a configured timing sequence autonomously (mirrors the worker's flee
+  stages by default). At each stage marked `sample_after=true`, it records the current
+  callback2 + active tasks. After `NUM_PASSES` passes, it prints:
+  - Per-pass sample table
+  - STABLE / UNSTABLE verdict per checkpoint
+  - Copy-pasteable `isCheckpointSatisfied` stubs for the worker
+
+**When to use it:**
+- Before adding a new named checkpoint to `isCheckpointSatisfied` — run the probe to
+  confirm the address, don't guess.
+- After a ROM version change — re-run to confirm addresses haven't shifted.
+- When adding a new sequence (catch, heal, NPC interaction) — swap the `SEQUENCE` table
+  at the top of the file to match the new timing, then run.
+
+**Adding new games:** add an entry to `RUNTIME_PROFILES` at the top of the probe (same
+structure as in `random_encounter_worker.lua`) and set `GAME_ID`.

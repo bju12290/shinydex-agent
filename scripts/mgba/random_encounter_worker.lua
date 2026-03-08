@@ -545,15 +545,10 @@ local function isCheckpointSatisfied(checkpoint)
 		return matchesRuntimeState(0x080565C8, nil)
 	end
 	if checkpoint == "firered_in_wild_battle" then
-		-- Detect that a battle has started by confirming we are no longer in the overworld.
-		-- TODO: For a stricter check, replace with the confirmed battle callback address.
-		-- With `debug_logging: true`, watch the callback2 transitions as an encounter starts
-		-- to discover the stable battle-ready callback for your ROM version.
-		local snapshot = readRuntimeSnapshot(worker.gameId)
-		if snapshot == nil then
-			return false
-		end
-		return snapshot.callback2 ~= normalizePointer(0x080565C8)
+		-- Confirmed battle callback for FireRed US (v1.0, AGB-BPRE).
+		-- Discovered via pointer_probe.lua: stable across 3 encounters, 3 passes each.
+		-- Previously used a "not overworld" proxy; now checks the exact battle callback.
+		return matchesRuntimeState(0x08011114, nil)
 	end
 	if checkpoint == "firered_intro_input_ready" then
 		local snapshot = readRuntimeSnapshot(worker.gameId)
