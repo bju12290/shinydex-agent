@@ -34,11 +34,16 @@ worktrees/
 *.sav
 
 # Local editor/agent state
-.vscode/*
+.vscode/
 .claude/
-.opencode/*
-!.opencode/agents/
-!.opencode/agents/review.md
+.opencode/
+*.env
 
 # Personal notes
+CONTEXT.md
 docs/leaving-off
+
+#diff2tweet
+diff2tweet.yaml
+.diff2tweet/*
+.diff2tweet

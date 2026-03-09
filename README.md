@@ -108,3 +108,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\dev\restart-mgba-dev.ps1
 The script still has defaults for the common FireRed dev loop, but agents should prefer CLI flags over editing the PowerShell config block.
 
 In git worktrees, make sure the current worktree environment is synced before relying on `python -m shinydex_agent.cli ...`, otherwise imports may resolve to another checkout.
+
+## Notes
+
+- Timings assume text speed is set to FAST in game settings
