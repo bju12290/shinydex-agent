@@ -2,6 +2,10 @@
 
 This file is for LLMs and other automated contributors working in this repo.
 
+## User Notes
+> These are notes from the user running the show
+- Seems we define most config flags as --config, but for the primary run command we were using --config-path. Going forward let's use --config everywhere for this
+
 ## Purpose
 
 ShinyDex Agent is a local automation runner for emulator-driven Pokemon shiny hunting.

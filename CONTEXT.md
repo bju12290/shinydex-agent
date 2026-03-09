@@ -78,6 +78,91 @@ before any LLM wiring, so the tool surface is stable before the agent layer is a
 
 ---
 
+## 2026-03-09 (flee checkpoint timing — all three prompts working)
+
+**Status:** flee loop fully functional with checkpoint-driven timing. Ready to merge.
+
+**Problem solved:** All three battle checkpoints (`firered_battle_intro_ready`,
+`firered_battle_action_ready`, `firered_battle_message_ready`) fire before the corresponding
+prompt is actually dismissable. Each needed a fixed buffer after the checkpoint, not just
+an immediate A press or navigation input.
+
+**Probe finding (`--sample-bmf-intro`, 3 passes, FireRed US v1.0):**
+- `firered_battle_intro_ready` (0x080136F8) fires at frame **269** of the 300f intro window.
+  Only 31 frames of margin. Text-speed FAST assumed throughout.
+
+**Flee stage changes (all in `random_encounter_worker.lua`):**
+- `flee_text_wait`: now polls `firered_battle_intro_ready`; on fire → `flee_text_buffer` (30f)
+  → `flee_text_dismiss` (A). 300f hard timeout fallback.
+- `flee_menu_wait`: now polls `firered_battle_action_ready`; on fire → `flee_menu_buffer` (45f)
+  → `flee_nav_down`. 600f hard timeout fallback.
+- `flee_result_wait`: now polls `firered_battle_message_ready`; on fire → `flee_result_buffer` (30f)
+  → `flee_result_dismiss` (A). 300f hard timeout fallback.
+- All buffer values tuned empirically. Assumes text-speed FAST (noted in README.md).
+
+**Probe enhancements (`pointer_probe.lua`, `pointer_probe_client.py`, `cli.py`):**
+- `--sample-bmf-intro` flag: logs per-frame gBattleMainFunc transitions during the intro window
+  as `BMF_INTRO_TRANS` lines. CLI prints frame numbers and identifies the stable candidate checkpoint.
+
+**Pending:**
+- Shiny catch sequence (Milestone 3) — flee loop is now the prerequisite, and it's done
+
+---
+
+## 2026-03-07 (continued, gBattleMainFunc discovered)
+
+**Status:** IWRAM scan complete. `gBattleMainFunc` address confirmed. Battle sub-state checkpoints wired in.
+
+**Findings from `probe-pointers --scan-iwram` (3 passes, FireRed US v1.0):**
+- `gBattleMainFunc` IWRAM address: `0x03004F84`
+- `firered_battle_intro_ready`:   gBattleMainFunc == `0x080136F8`
+- `firered_battle_action_ready`:  gBattleMainFunc == `0x08014054`
+- `firered_battle_message_ready`: gBattleMainFunc == `0x08015924`
+- All three stable across 3 passes. Unique addresses per stage, monotonically increasing.
+
+**Changes made:**
+- `random_encounter_worker.lua`: `gBattleMainFuncAddr = 0x03004F84` added to FireRed profile;
+  three new checkpoints in `isCheckpointSatisfied` reading it directly
+- 76 tests pass
+
+**Pending:**
+- Replace timing-based flee stages (`flee_text_wait` 300f, `flee_menu_wait` 180f, `flee_result_wait` 60f)
+  with `wait_until` using the new checkpoints
+- Shiny catch sequence (Milestone 3)
+
+---
+
+## 2026-03-07 (continued, pointer probe)
+
+**Status:** pointer_probe dev utility built and validated end-to-end.
+
+**Just finished:**
+- `scripts/dev/pointer_probe.lua`: TCP server (port 8767), autonomous probe. Accepts PROBE
+  command with route_actions from method config. Runs flee sequence (loadstate → walk until
+  encounter → flee stages), samples cb2 + gMain.state at each timing boundary, returns
+  stability report after N passes. Monitor mode (PROBE_MODE="monitor") for human exploration.
+- `src/shinydex_agent/methods/pointer_probe_client.py`: TCP client, streams SAMPLE lines,
+  returns structured result with per-checkpoint stability + proposed Lua stubs.
+- `shinydex probe-pointers` CLI: `--auto-restart` launches mGBA with probe script,
+  `--json` for agent-readable output. Single command end-to-end for AI agents.
+- `firered_in_wild_battle` hardened: confirmed exact battle cb2=`0x08011114` (was "not
+  overworld" proxy). Stable across 3 passes × 3 encounters via live probe run.
+
+**Pointer probe findings for FireRed US v1.0:**
+- Battle callback2: `0x08011114` — stable, confirmed. Now used in `firered_in_wild_battle`.
+- `gMain.state=0`, `gMain.flags=2` throughout entire battle — no sub-state differentiation
+  possible via gMain fields. Battle sub-states (intro/menu/message) are tracked by
+  `gBattleMainFunc` pointer in IWRAM (a separate slot, address not yet probed).
+- Flee timing replacements (`flee_text_wait`, `flee_menu_wait`, `flee_result_wait`) require
+  `gBattleMainFunc` IWRAM address to distinguish sub-states. Pending: extend probe with
+  "watch arbitrary IWRAM addresses" mode, or consult pret/pokefirered decomp for the address.
+
+**Pending:**
+- Discover `gBattleMainFunc` IWRAM address to enable flee sub-state checkpoint transitions
+- Shiny catch sequence (Milestone 3)
+
+---
+
 ## 2026-03-07 (continued)
 
 **Status:** `random_encounter` method fully functional end-to-end in `worktrees/claude`.

@@ -98,6 +98,10 @@ local RUNTIME_PROFILES = {
 		iwramEnd = 0x03008000,
 		taskCount = 16,
 		taskSize = 40,
+		-- gBattleMainFunc: COMMON_DATA function pointer that advances the battle state machine.
+		-- Discovered empirically via pointer_probe.lua IWRAM scan (2026-03-07).
+		-- Changes between every major battle phase; stable across 3 encounters × 3 passes.
+		gBattleMainFuncAddr = 0x03004F84,
 	},
 }
 
@@ -550,6 +554,27 @@ local function isCheckpointSatisfied(checkpoint)
 		-- Previously used a "not overworld" proxy; now checks the exact battle callback.
 		return matchesRuntimeState(0x08011114, nil)
 	end
+	-- Battle sub-state checkpoints via gBattleMainFunc (IWRAM 0x03004F84).
+	-- All three battle phases share the same callback2 (0x08011114) and gMain.state=0,
+	-- so sub-state differentiation requires reading gBattleMainFunc directly.
+	-- Addresses discovered via pointer_probe.lua IWRAM scan (2026-03-07, FireRed US v1.0).
+	if checkpoint == "firered_battle_intro_ready" or
+	   checkpoint == "firered_battle_action_ready" or
+	   checkpoint == "firered_battle_message_ready" then
+		local profile = RUNTIME_PROFILES[worker.gameId]
+		if profile == nil or profile.gBattleMainFuncAddr == nil then
+			return false
+		end
+		local raw = emu:read32(profile.gBattleMainFuncAddr)
+		local bmf = normalizePointer(raw)
+		if checkpoint == "firered_battle_intro_ready" then
+			return bmf == 0x080136F8
+		elseif checkpoint == "firered_battle_action_ready" then
+			return bmf == 0x08014054
+		else  -- firered_battle_message_ready
+			return bmf == 0x08015924
+		end
+	end
 	if checkpoint == "firered_intro_input_ready" then
 		local snapshot = readRuntimeSnapshot(worker.gameId)
 		if snapshot == nil then
@@ -883,7 +908,7 @@ local function startNextAction()
 		if shouldFlee then
 			debugLog("frame=" .. tostring(emu:currentFrame()) .. " non-shiny; beginning flee sequence")
 			worker.stage = "flee_text_wait"
-			worker.stageFramesRemaining = 300
+			worker.stageFramesRemaining = 300  -- 5s hard wait; firered_battle_intro_ready fires too early to use as checkpoint
 			worker.fleeEncountered = result
 			worker.fleeAttempts = 0
 			worker.fleeNavigated = false
@@ -1090,12 +1115,34 @@ local function processWorkerFrame()
 	--   2. Action menu appears (cursor at FIGHT) → Down → Right → RUN → press A
 	--   3. If flee blocked: "Can't escape!" + enemy turn → next action menu → press A on RUN
 	--
-	-- flee_text_wait → flee_text_dismiss → flee_menu_wait → flee_nav_down → flee_nav_gap1 →
-	-- flee_nav_right → flee_nav_gap2 → flee_a_press → flee_overworld_wait →
+	-- flee_text_wait → flee_text_buffer → flee_text_dismiss → flee_menu_wait → flee_menu_buffer → flee_nav_down → flee_nav_gap1 →
+	-- flee_nav_right → flee_nav_gap2 → flee_a_press → flee_result_wait → flee_result_buffer → flee_result_dismiss → flee_overworld_wait →
 	-- (retry: flee_retry_wait → flee_a_press)
 
 	if worker.stage == "flee_text_wait" then
-		-- Wait ~5s for the wild Pokemon to appear and "A wild X appeared!" to fully render.
+		-- Wait for gBattleMainFunc=0x080136F8 (firered_battle_intro_ready), which fires at
+		-- ~frame 269 of the battle intro sequence (confirmed via pointer_probe, 3 passes).
+		-- After the checkpoint fires, flee_text_buffer adds a 30-frame cushion before A.
+		-- 300-frame hard timeout fallback in case the checkpoint never fires.
+		emu:setKeys(0)
+		if isCheckpointSatisfied("firered_battle_intro_ready") then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " flee_text_wait: intro_ready satisfied")
+			worker.stage = "flee_text_buffer"
+			worker.stageFramesRemaining = 30
+			return
+		end
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " flee_text_wait: timed out, proceeding")
+			worker.stage = "flee_text_dismiss"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "flee_text_buffer" then
+		-- Fixed cushion after firered_battle_intro_ready fires, before pressing A.
+		-- Gives the game time to fully render the dialog box and register input.
 		emu:setKeys(0)
 		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
 		if worker.stageFramesRemaining <= 0 then
@@ -1111,15 +1158,37 @@ local function processWorkerFrame()
 		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
 		if worker.stageFramesRemaining <= 0 then
 			emu:setKeys(0)
-			-- Wait ~3s for the battle action menu to appear.
+			-- Wait for action menu (gBattleMainFunc checkpoint).
 			worker.stage = "flee_menu_wait"
-			worker.stageFramesRemaining = 180
+			worker.stageFramesRemaining = 600  -- timeout; checkpoint exits early
 		end
 		return
 	end
 
 	if worker.stage == "flee_menu_wait" then
-		-- Wait for the battle action menu (FIGHT/BAG/POKEMON/RUN) to be interactive.
+		-- Wait for the battle action menu callback (firered_battle_action_ready,
+		-- gBattleMainFunc==0x08014054). This fires during the player pokemon throw
+		-- animation, before the cursor is interactive; flee_menu_buffer adds a
+		-- 60-frame cushion before navigating. 600-frame hard timeout fallback.
+		emu:setKeys(0)
+		if isCheckpointSatisfied("firered_battle_action_ready") then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " flee_menu_wait: action_ready satisfied")
+			worker.stage = "flee_menu_buffer"
+			worker.stageFramesRemaining = 45
+			return
+		end
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " flee_menu_wait: checkpoint timed out, proceeding")
+			worker.stage = "flee_nav_down"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "flee_menu_buffer" then
+		-- Fixed cushion after firered_battle_action_ready fires, before navigating.
+		-- Covers the remaining player pokemon throw animation frames.
 		emu:setKeys(0)
 		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
 		if worker.stageFramesRemaining <= 0 then
@@ -1181,13 +1250,33 @@ local function processWorkerFrame()
 			worker.fleeNavigated = true
 			-- Wait for "Got away safely!" or "Can't escape!" to appear.
 			worker.stage = "flee_result_wait"
-			worker.stageFramesRemaining = 60
+			worker.stageFramesRemaining = 300  -- timeout; checkpoint exits early
 		end
 		return
 	end
 
 	if worker.stage == "flee_result_wait" then
-		-- Wait for the flee result message to render before pressing A.
+		-- Wait for the flee result message ("Got away safely!" or "Can't escape!") to render.
+		-- firered_battle_message_ready fires when gBattleMainFunc==0x08015924, but fires
+		-- before the text is dismissable; flee_result_buffer adds a cushion before A.
+		emu:setKeys(0)
+		if isCheckpointSatisfied("firered_battle_message_ready") then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " flee_result_wait: message_ready satisfied")
+			worker.stage = "flee_result_buffer"
+			worker.stageFramesRemaining = 30
+			return
+		end
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " flee_result_wait: checkpoint timed out, proceeding")
+			worker.stage = "flee_result_dismiss"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "flee_result_buffer" then
+		-- Fixed cushion after firered_battle_message_ready fires, before pressing A.
 		emu:setKeys(0)
 		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
 		if worker.stageFramesRemaining <= 0 then
@@ -1240,7 +1329,7 @@ local function processWorkerFrame()
 			end
 			-- Wait for "Can't escape!" message to clear, then retry.
 			worker.stage = "flee_retry_wait"
-			worker.stageFramesRemaining = 120
+			worker.stageFramesRemaining = 300  -- timeout; checkpoint exits early
 		end
 		return
 	end
@@ -1248,9 +1337,16 @@ local function processWorkerFrame()
 	if worker.stage == "flee_retry_wait" then
 		-- Wait for "Can't escape!" + enemy turn to resolve and next action menu to appear.
 		-- Cursor remembers RUN position between turns in the same battle.
+		-- firered_battle_action_ready fires when gBattleMainFunc==0x08014054.
 		emu:setKeys(0)
+		if isCheckpointSatisfied("firered_battle_action_ready") then
+			worker.stage = "flee_a_press"
+			worker.stageFramesRemaining = 3
+			return
+		end
 		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
 		if worker.stageFramesRemaining <= 0 then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " flee_retry_wait: checkpoint timed out, proceeding")
 			worker.stage = "flee_a_press"
 			worker.stageFramesRemaining = 3
 		end
