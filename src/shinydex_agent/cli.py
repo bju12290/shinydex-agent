@@ -415,6 +415,8 @@ def probe_pointers(
     probe_host: str = typer.Option("127.0.0.1", help="Pointer probe host."),
     probe_port: int = typer.Option(PROBE_PORT, min=1, max=65535, help="Pointer probe port."),
     connect_timeout_seconds: float = typer.Option(60.0, min=1.0, help="Seconds to wait for the probe to become reachable."),
+    scan_iwram: bool = typer.Option(False, "--scan-iwram", help="Scan IWRAM at each sample point to discover battle-function pointer addresses (gBattleMainFunc, etc.)."),
+    sample_bmf_intro: bool = typer.Option(False, "--sample-bmf-intro", help="Log every gBattleMainFunc transition during the intro window to find the 'A wild X appeared!' dismissal checkpoint."),
     json_output: bool = typer.Option(False, "--json", help="Print results as JSON (machine-readable for agents)."),
     output: Optional[Path] = typer.Option(None, help="Write results to a JSON file in addition to stdout."),
 ) -> None:
@@ -481,7 +483,7 @@ def probe_pointers(
     )
     try:
         client.ping()
-        result_data = client.run_probe(config=config, passes=passes)
+        result_data = client.run_probe(config=config, passes=passes, scan_iwram=scan_iwram, sample_bmf_intro=sample_bmf_intro)
     except Exception as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1)
@@ -510,6 +512,46 @@ def probe_pointers(
     for name, cp in result_data["checkpoints"].items():
         if cp["proposed_lua"]:
             typer.echo(cp["proposed_lua"])
+
+    scan_diffs = result_data.get("scan_diffs") or []
+    if scan_diffs:
+        typer.echo("")
+        typer.echo("IWRAM scan diffs (candidate gBattleMainFunc / battle sub-state pointers):")
+        for diff in scan_diffs:
+            typer.echo(
+                f"  addr={diff.get('addr', '?')}  "
+                f"{diff.get('name_a', '?')}={diff.get('val_a', '?')}  "
+                f"-> {diff.get('name_b', '?')}={diff.get('val_b', '?')}"
+            )
+
+    bmf_transitions = result_data.get("bmf_transitions") or []
+    if bmf_transitions:
+        typer.echo("")
+        typer.echo("gBattleMainFunc transitions during intro window (per pass):")
+        for t in bmf_transitions:
+            typer.echo(
+                f"  pass={t.get('pass', '?')}  frame={t.get('frame', '?')}  bmf={t.get('bmf', '?')}"
+            )
+        # Identify the last unique BMF seen (stable across passes = candidate checkpoint)
+        by_pass: dict[str, list[dict[str, str]]] = {}
+        for t in bmf_transitions:
+            p = t.get("pass", "?")
+            by_pass.setdefault(p, []).append(t)
+        last_entries = [ts[-1] for ts in by_pass.values() if ts]
+        last_bmfs = [e["bmf"] for e in last_entries]
+        last_frames = [int(e.get("frame", 0)) for e in last_entries]
+        if last_bmfs and len(set(last_bmfs)) == 1:
+            avg_frame = sum(last_frames) // len(last_frames) if last_frames else "?"
+            typer.echo(f"\n  Candidate checkpoint (last BMF, stable across all passes): bmf={last_bmfs[0]}")
+            typer.echo(f"  Appears at ~frame {avg_frame} of the 300-frame window.")
+            typer.echo(f"  Remaining frames after appearance (= buffer needed): ~{300 - avg_frame if isinstance(avg_frame, int) else '?'}")
+            typer.echo("  Add to isCheckpointSatisfied in random_encounter_worker.lua:")
+            typer.echo(f'    if checkpoint == "firered_battle_text_ready" then')
+            typer.echo(f"        local raw = emu:read32(profile.gBattleMainFuncAddr)")
+            typer.echo(f"        return normalizePointer(raw) == {last_bmfs[0]}")
+            typer.echo(f"    end")
+        elif last_bmfs:
+            typer.echo(f"\n  WARNING: last BMF varies across passes — not a stable checkpoint: {set(last_bmfs)}")
 
     if output is not None:
         typer.echo(f"\nResults written to {output}")
@@ -591,7 +633,7 @@ def stop(
 
 @app.command()
 def run(
-    config_path: Path = typer.Option(Path("agent.yaml"), help="Path to the agent config."),
+    config: Path = typer.Option(Path("agent.yaml"), help="Path to the agent config."),
     attempt_limit: Optional[int] = typer.Option(
         None,
         min=1,
@@ -602,7 +644,7 @@ def run(
     """Run one configured hunt."""
 
     try:
-        config = load_config(config_path)
+        config = load_config(config)
         if attempt_limit is not None:
             config.policy.attempt_limit = attempt_limit
         if config.method.debug_logging:

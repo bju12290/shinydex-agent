@@ -48,7 +48,7 @@ local BUTTON_BITS = {
 -- These mirror the flee stages in random_encounter_worker.lua exactly.
 -- Samples are taken at the moment each timer expires (before the next button press).
 local FLEE_STAGES = {
-    { name="flee_text_wait",    kind="wait",  frames=300, sample="battle_intro_ready" },
+    { name="flee_text_wait",    kind="wait",  frames=300, sample="battle_intro_ready", bmfLog=true },
     { name="flee_text_dismiss", kind="press", frames=8,   button="A" },
     { name="flee_menu_wait",    kind="wait",  frames=180, sample="battle_action_ready" },
     { name="flee_nav_down",     kind="press", frames=8,   button="Down" },
@@ -61,6 +61,12 @@ local FLEE_STAGES = {
     -- flee_overworld_wait: wait_until firered_overworld_ready (max 600f)
 }
 
+-- IWRAM scan range for battle function pointer discovery.
+-- COMMON section starts at 0x030030E0 per ld_script.ld; scan from there to end of IWRAM.
+-- (0x030030E0 = immediately after gTasks/gMain region; gBattleMainFunc lives in COMMON.)
+local IWRAM_SCAN_START = 0x030030E0
+local IWRAM_SCAN_END   = 0x03007FFC   -- last 4-byte-aligned address in IWRAM
+
 -- ---- Runtime profiles (same structure as random_encounter_worker.lua) ----
 
 local RUNTIME_PROFILES = {
@@ -71,6 +77,8 @@ local RUNTIME_PROFILES = {
         iwramEnd   = 0x03008000,
         taskCount  = 16,
         taskSize   = 40,
+        -- gBattleMainFunc: discovered via pointer_probe.lua IWRAM scan (2026-03-07).
+        gBattleMainFuncAddr = 0x03004F84,
     },
 }
 
@@ -100,6 +108,13 @@ end
 
 local function isValidLink(v, taskCount)
     return v == 0xFE or v == 0xFF or v < taskCount
+end
+
+-- Read the current gBattleMainFunc pointer value (normalized). Returns nil if not supported.
+local function readBmf(gameId)
+    local profile = RUNTIME_PROFILES[gameId]
+    if profile == nil or profile.gBattleMainFuncAddr == nil then return nil end
+    return normalizePointer(emu:read32(profile.gBattleMainFuncAddr))
 end
 
 local function trim(s)
@@ -234,6 +249,66 @@ local function fmtSnapshot(snap)
         " tasks=[" .. table.concat(tp, ", ") .. "]"
 end
 
+-- ---- IWRAM scan ----
+-- Scan the COMMON region of IWRAM and return a table of {addr → normalized ROM pointer}
+-- for every 4-byte slot that contains a valid code pointer.
+-- Used to discover gBattleMainFunc and any other battle-phase function pointers.
+local function scanIwramPointers()
+    local results = {}
+    for addr = IWRAM_SCAN_START, IWRAM_SCAN_END, 4 do
+        local raw = emu:read32(addr)
+        local v = normalizePointer(raw)
+        if v ~= nil and isCodePointer(v) then
+            results[addr] = v
+        end
+    end
+    return results
+end
+
+-- Diff two IWRAM scans; return sorted list of {addr, v1, v2} for slots that changed.
+local function diffIwramScans(s1, s2)
+    local seen = {}
+    local diffs = {}
+    for a, v in pairs(s1) do seen[a] = true end
+    for a, v in pairs(s2) do seen[a] = true end
+    for a, _ in pairs(seen) do
+        local v1 = s1[a]
+        local v2 = s2[a]
+        if v1 ~= v2 then
+            table.insert(diffs, { addr=a, v1=v1, v2=v2 })
+        end
+    end
+    table.sort(diffs, function(x, y) return x.addr < y.addr end)
+    return diffs
+end
+
+-- Given per-stage scan tables (name → list of scan snapshots across passes),
+-- return a list of IWRAM addresses that consistently differ between two named stages.
+-- "Consistently" = differs in every pass.
+local function findStableDiffs(scans, nameA, nameB, numPasses)
+    local snapsA = scans[nameA] or {}
+    local snapsB = scans[nameB] or {}
+    local n = math.min(#snapsA, #snapsB, numPasses)
+    if n == 0 then return {} end
+    -- Candidates: addresses that differ in pass 1
+    local candidates = {}
+    local diffs1 = diffIwramScans(snapsA[1], snapsB[1])
+    for _, d in ipairs(diffs1) do candidates[d.addr] = true end
+    -- Filter: must also differ in every other pass
+    for i = 2, n do
+        local diffsI = diffIwramScans(snapsA[i], snapsB[i])
+        local diffSet = {}
+        for _, d in ipairs(diffsI) do diffSet[d.addr] = true end
+        for addr, _ in pairs(candidates) do
+            if not diffSet[addr] then candidates[addr] = nil end
+        end
+    end
+    local result = {}
+    for addr, _ in pairs(candidates) do table.insert(result, addr) end
+    table.sort(result)
+    return result
+end
+
 -- ---- Checkpoint evaluation ----
 
 local function checkpointSatisfied(gameId, name)
@@ -323,6 +398,41 @@ local function sendSample(pass, name, snap)
         "\tmain_state=" .. tostring(snap.mainState) ..
         "\tmain_flags=" .. tostring(snap.mainFlags)
     )
+end
+
+local function sendScanDiff(addr, name_a, val_a, name_b, val_b)
+    sendLine(
+        "SCAN_DIFF\taddr=" .. fmtHex(addr) ..
+        "\tname_a=" .. name_a .. "\tval_a=" .. fmtHex(val_a) ..
+        "\tname_b=" .. name_b .. "\tval_b=" .. fmtHex(val_b)
+    )
+end
+
+local function emitScanDiffs(allScans, numPasses)
+    -- For each consecutive pair of sample points, find addresses that consistently
+    -- hold different ROM pointers. Emit a SCAN_DIFF line per stable difference.
+    local stagePairs = {
+        { "battle_intro_ready", "battle_action_ready" },
+        { "battle_action_ready", "battle_message_ready" },
+    }
+    for _, pair in ipairs(stagePairs) do
+        local nameA, nameB = pair[1], pair[2]
+        local stableAddrs = findStableDiffs(allScans, nameA, nameB, numPasses)
+        for _, addr in ipairs(stableAddrs) do
+            local snapsA = allScans[nameA] or {}
+            local snapsB = allScans[nameB] or {}
+            local valA = snapsA[1] and snapsA[1][addr]
+            local valB = snapsB[1] and snapsB[1][addr]
+            if valA ~= nil and valB ~= nil then
+                sendScanDiff(addr, nameA, valA, nameB, valB)
+                probeLog(
+                    "SCAN_DIFF addr=" .. fmtHex(addr) ..
+                    " " .. nameA .. "=" .. fmtHex(valA) ..
+                    " -> " .. nameB .. "=" .. fmtHex(valB)
+                )
+            end
+        end
+    end
 end
 
 local function sendResult(fields)
@@ -419,14 +529,27 @@ local function initProbe(payload)
         fleeStageIndex = 0,
         -- samples collected this pass
         allSamples  = {},
+        -- IWRAM scan: per-stage list of scan snapshots (addr → ptr) across passes
+        scanIwram   = payload.scan_iwram == "1",
+        allScans    = {},
         -- count of retry attempts for current pass (flee blocked)
         fleeRetryCount = 0,
         maxFleeRetries = 5,
+        -- BMF intro transition logging (enabled by sample_bmf_intro=1)
+        bmfLogEnabled    = payload.sample_bmf_intro == "1",
+        introBmfLast     = nil,
+        introFrameOffset = 0,
     }
     for _, name in ipairs(SAMPLE_NAMES) do
         probe.allSamples[name] = {}
+        probe.allScans[name] = {}
     end
-    probeLog("probe initialized: game_id=" .. probe.gameId .. " passes=" .. probe.passes .. " state_path=" .. probe.statePath)
+    probeLog(
+        "probe initialized: game_id=" .. probe.gameId ..
+        " passes=" .. probe.passes ..
+        " scan_iwram=" .. tostring(probe.scanIwram) ..
+        " state_path=" .. probe.statePath
+    )
 end
 
 local function advanceProbeStage(newStage, framesLeft, mask)
@@ -437,6 +560,11 @@ end
 
 local function startFleeStage(index)
     probe.fleeStageIndex = index
+    if index == 1 then
+        -- Reset per-pass BMF intro tracking at the start of each flee sequence.
+        probe.introBmfLast    = nil
+        probe.introFrameOffset = 0
+    end
     if index > #FLEE_STAGES then
         -- All flee stages done. Now wait for overworld.
         advanceProbeStage("overworld_wait", 600)
@@ -542,6 +670,20 @@ local function processProbeFrame()
         else
             emu:setKeys(probe.stageMask)
         end
+        -- Per-frame BMF transition logging during the intro window.
+        if probe.bmfLogEnabled and fleeStage.bmfLog then
+            local bmf = readBmf(probe.gameId)
+            -- Always count frames so frame_offset is the actual frame number within the window.
+            probe.introFrameOffset = probe.introFrameOffset + 1
+            if bmf ~= nil and bmf ~= probe.introBmfLast then
+                probe.introBmfLast = bmf
+                local tline = "BMF_INTRO_TRANS	pass=" .. probe.pass ..
+                    "	frame=" .. probe.introFrameOffset ..
+                    "	bmf=" .. fmtHex(bmf)
+                probeLog(tline)
+                sendLine(tline)
+            end
+        end
         probe.framesLeft = probe.framesLeft - 1
         if probe.framesLeft <= 0 then
             emu:setKeys(0)
@@ -558,6 +700,9 @@ local function processProbeFrame()
                             mainFlags  = snap.mainFlags,
                         })
                     end
+                    if probe.scanIwram and probe.allScans[fleeStage.sample] then
+                        table.insert(probe.allScans[fleeStage.sample], scanIwramPointers())
+                    end
                 end
             end
             startFleeStage(probe.fleeStageIndex + 1)
@@ -572,6 +717,9 @@ local function processProbeFrame()
             if probe.pass >= probe.passes then
                 -- All passes done. Analyze and send result.
                 local stability = analyzeStability(probe.allSamples, SAMPLE_NAMES)
+                if probe.scanIwram then
+                    emitScanDiffs(probe.allScans, probe.passes)
+                end
                 sendResult(buildResultFields(stability, probe.passes))
                 probe = nil
             else

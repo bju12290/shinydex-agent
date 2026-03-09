@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import socket
 from dataclasses import dataclass, field
-from typing import Any, Iterator
+from typing import Any
 
 from shinydex_agent.config.models import AgentConfig
 from shinydex_agent.emulator.errors import EmulatorCommandError, EmulatorConnectionError
@@ -16,12 +16,15 @@ class PointerProbeClient:
     port: int
     timeout_seconds: float
     _connection: socket.socket | None = field(default=None, repr=False)
+    _recv_buf: bytes = field(default=b"", repr=False)
 
     def run_probe(
         self,
         *,
         config: AgentConfig,
         passes: int = 3,
+        scan_iwram: bool = False,
+        sample_bmf_intro: bool = False,
     ) -> dict[str, Any]:
         """Run a pointer probe pass sequence.
 
@@ -36,24 +39,37 @@ class PointerProbeClient:
             passes          int     number of passes completed
             checkpoints     dict    name → {stable, cb2, task, proposed_lua}
             samples         list    raw SAMPLE dicts received during the run
+            scan_diffs      list    IWRAM addresses that changed between stages
+                                    (only populated when scan_iwram=True)
+            bmf_transitions list    per-frame gBattleMainFunc changes during the
+                                    intro window (only populated when sample_bmf_intro=True)
+                                    each entry: {pass, frame_offset, bmf}
         """
         self._ensure_connected()
-        request = self._build_probe_request(config=config, passes=passes)
+        request = self._build_probe_request(
+            config=config, passes=passes, scan_iwram=scan_iwram, sample_bmf_intro=sample_bmf_intro
+        )
         self._send_line(request)
         samples: list[dict[str, str]] = []
+        scan_diffs: list[dict[str, str]] = []
+        bmf_transitions: list[dict[str, str]] = []
         while True:
             line = self._receive_line()
             kind = line.split("\t", 1)[0]
             if kind == "SAMPLE":
                 sample = self._parse_kv(line)
                 samples.append(sample)
+            elif kind == "SCAN_DIFF":
+                scan_diffs.append(self._parse_kv(line))
+            elif kind == "BMF_INTRO_TRANS":
+                bmf_transitions.append(self._parse_kv(line))
             elif kind == "RESULT":
                 payload = self._parse_kv(line)
                 if payload.get("status") != "ok":
                     raise EmulatorCommandError(
                         f"Pointer probe error: {payload.get('message', 'unknown error')}"
                     )
-                return self._build_result(payload, samples)
+                return self._build_result(payload, samples, scan_diffs, bmf_transitions)
             else:
                 raise EmulatorCommandError(
                     f"Unexpected probe response line: {line!r}"
@@ -74,6 +90,7 @@ class PointerProbeClient:
             self._connection.close()
         finally:
             self._connection = None
+            self._recv_buf = b""
 
     # ---- internal ----
 
@@ -102,22 +119,22 @@ class PointerProbeClient:
 
     def _receive_line(self) -> str:
         conn = self._ensure_connected()
-        chunks: list[bytes] = []
         try:
-            while True:
+            while b"\n" not in self._recv_buf:
                 chunk = conn.recv(4096)
                 if not chunk:
                     self.close()
                     raise EmulatorCommandError("Pointer probe returned an empty response.")
-                chunks.append(chunk)
-                if b"\n" in chunk:
-                    break
+                self._recv_buf += chunk
         except OSError as exc:
             self.close()
             raise EmulatorConnectionError(
                 f"Failed to reach pointer probe at {self.host}:{self.port}: {exc}"
             ) from exc
-        return b"".join(chunks).decode("utf-8", errors="strict").strip()
+        nl = self._recv_buf.index(b"\n")
+        line = self._recv_buf[:nl]
+        self._recv_buf = self._recv_buf[nl + 1:]
+        return line.decode("utf-8", errors="strict").strip()
 
     @staticmethod
     def _parse_kv(line: str) -> dict[str, str]:
@@ -129,7 +146,13 @@ class PointerProbeClient:
         return payload
 
     @staticmethod
-    def _build_probe_request(*, config: AgentConfig, passes: int) -> str:
+    def _build_probe_request(
+        *,
+        config: AgentConfig,
+        passes: int,
+        scan_iwram: bool = False,
+        sample_bmf_intro: bool = False,
+    ) -> str:
         state_path = config.method.state_path or config.emulator.state_path
         fields = [
             "PROBE",
@@ -138,6 +161,10 @@ class PointerProbeClient:
             f"state_path={'' if state_path is None else str(state_path.expanduser().resolve())}",
             f"route_actions={PointerProbeClient._encode_actions(config.method.route_actions)}",
         ]
+        if scan_iwram:
+            fields.append("scan_iwram=1")
+        if sample_bmf_intro:
+            fields.append("sample_bmf_intro=1")
         return "\t".join(fields) + "\n"
 
     @staticmethod
@@ -159,7 +186,12 @@ class PointerProbeClient:
         return ";".join(encoded)
 
     @staticmethod
-    def _build_result(payload: dict[str, str], samples: list[dict[str, str]]) -> dict[str, Any]:
+    def _build_result(
+        payload: dict[str, str],
+        samples: list[dict[str, str]],
+        scan_diffs: list[dict[str, str]] | None = None,
+        bmf_transitions: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any]:
         names = [n for n in (payload.get("names") or "").split(",") if n]
         passes = int(payload.get("passes", 0))
         checkpoints: dict[str, Any] = {}
@@ -182,9 +214,11 @@ class PointerProbeClient:
                 "proposed_lua": _generate_lua_stub(name, cb2, task, main_state) if stable and cb2 is not None else None,
             }
         return {
-            "passes":      passes,
-            "checkpoints": checkpoints,
-            "samples":     samples,
+            "passes":          passes,
+            "checkpoints":     checkpoints,
+            "samples":         samples,
+            "scan_diffs":      scan_diffs or [],
+            "bmf_transitions": bmf_transitions or [],
         }
 
 
