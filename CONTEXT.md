@@ -73,6 +73,70 @@ before any LLM wiring, so the tool surface is stable before the agent layer is a
 
 ---
 
+## Queued Tasks (Codex — Junior Dev delegation)
+> Each task includes files to touch and a verify step. Run `pytest` after every task.
+
+### CT-8: Write `env.json` artifact at run start *(medium)*
+**Why:** Design doc specifies `runs/<run_id>/env.json`; it's currently never written.
+**Files:**
+- `src/shinydex_agent/core/run_context.py` — add `env_path: Path` field;
+  set to `run_dir / "env.json"` in `RunContext.create()`
+- `src/shinydex_agent/core/orchestrator.py` — after `write_yaml(config_snapshot_path, ...)`
+  write `env.json` via `write_json(run_context.env_path, {...})`. Contents:
+  `platform` (from `platform.system()`), `python_version` (from `platform.python_version()`),
+  `shinydex_agent_version` (hardcode `"dev"` for now), `started_at` (ISO string)
+- `tests/test_orchestrator.py` — assert `(run_context.run_dir / "env.json").exists()`
+  and that it contains `"platform"` key after `Orchestrator.run()`
+
+---
+
+### CT-9: `shinydex list` filters: `--status` and `--shiny-only` *(medium)*
+**Why:** With many runs in the DB, filtering is essential UX.
+**Files:**
+- `src/shinydex_agent/storage/db.py` — add optional `status: str | None = None` and
+  `shiny_only: bool = False` params to `list_runs()`; build the `WHERE` clause from them
+- `src/shinydex_agent/cli.py` — add `--status TEXT` and `--shiny-only` options to `list`;
+  pass them through to `list_runs()`
+- `tests/test_storage.py` — tests: store 3 runs with different statuses, filter by
+  `status="completed"` returns only matching runs; `shiny_only=True` returns only
+  runs with `shiny_found=True`
+- `tests/test_cli.py` — test: invoke `list --status completed --json`, verify only
+  matching runs appear
+
+---
+
+### CT-10: Add attempt-timing stats to `shinydex stats` *(medium)*
+**Why:** `get_stats()` already queries the attempts table for jitter; adding duration is trivial SQL.
+**Files:**
+- `src/shinydex_agent/storage/db.py` — add `avg_attempt_duration_seconds` (`AVG(duration_seconds)`)
+  and `total_runtime_seconds` (`SUM(duration_seconds)`) to the `attempt_row` query in `get_stats()`;
+  include them in the returned dict (round to 3 decimal places, return `None` if no attempts)
+- `src/shinydex_agent/cli.py` — display the two new fields in `stats` command output
+- `tests/test_storage.py` — assert `get_stats()` returns correct `avg_attempt_duration_seconds`
+  and `total_runtime_seconds` values after `store_attempts()`
+
+---
+
+
+## Open Issues (carry forward until resolved)
+- worktrees/claude venv not set up with uv (user noted); tests run against main repo venv
+
+
+## 2026-03-08 (CT-7 init preset flag)
+
+**Status:** CT-7 completed in `worktrees/ct-7-init-preset`. `shinydex init` can now copy preset YAMLs directly and list available presets.
+
+**Just finished:**
+- `src/shinydex_agent/cli.py`: added `PRESETS_DIR`, `--preset <name>`, and `--list-presets` to `shinydex init`.
+- Preset copy path reads `presets/gen3/<name>.yaml` and writes it unchanged to the requested output so comments are preserved.
+- Missing preset names now print the available preset stems and exit 1.
+- `tests/test_cli.py`: added coverage for preset copy success, preset listing, and unknown preset failure.
+
+**Verification:**
+- `C:\Users\Brian\Documents\shinydex-agent\.venv\Scripts\python.exe -m pytest tests\test_cli.py -q --basetemp .pytest-tmp` from `worktrees/ct-7-init-preset` with `TMP`/`TEMP` redirected into the worktree. Result: `15 passed`.
+
+---
+
 ## 2026-03-08 (shared Lua helper + soft reset fallback)
 
 **Status:** Soft reset fallback fully working in `worktrees/claude`. Flee loop + soft reset verified end-to-end: 3/3 attempts succeeded, 0 failures, 0 recoveries.
@@ -153,7 +217,7 @@ before any LLM wiring, so the tool surface is stable before the agent layer is a
 
 **Pending:**
 - Commit `worktrees/claude` changes (cli.py, PS1, Lua worker address fix, agent.yaml, AGENTS.md)
-- CT-7 through CT-10 remain in Codex queue
+- CT-8 through CT-10 remain in Codex queue
 
 ---
 
@@ -211,87 +275,6 @@ loop:
 
 ---
 
-## Queued Tasks (Codex — Junior Dev delegation)
-> Delegated to Codex. I own design and review; Codex owns execution.
-> Each task includes files to touch and a verify step. Run `pytest` after every task.
-
-### CT-6: `shinydex compare <run_id_a> <run_id_b>` command *(medium)*
-**Why:** Listed in design.md as a planned command; infra already exists.
-**Files:**
-- `src/shinydex_agent/cli.py` — add `compare` command with two positional `run_id` args,
-  `--workspace` option (default `runs`), and `--json` flag
-- `src/shinydex_agent/core/reporting.py` — add `render_compare_report(summary_a, summary_b) -> str`
-  that shows side-by-side deltas for: `status`, `attempts_total`, `attempts_succeeded_total`,
-  `failed_attempts_total`, `attempt_failure_rate`, `attempt_rate_per_min`, `runtime_seconds`,
-  `shiny_found`, `distinct_pid_count`, `duplicate_pid_count`
-- `tests/test_cli.py` — test: two run directories each with a `summary.json`; call
-  `shinydex compare <id_a> <id_b>`; verify exit 0 and output contains both run IDs
-- `tests/test_reporting.py` — unit test for `render_compare_report`
-
-**Pattern:** `report` command reads one `summary.json`; `compare` reads two and diffs them.
-The command prints the rendered comparison to stdout (no file written).
-`--json` outputs `{"run_a": <summary_a>, "run_b": <summary_b>, "delta": {...}}`.
-
----
-
-### CT-7: `shinydex init --preset <name>` flag *(medium)*
-**Why:** Makes `shinydex init` useful beyond the blank default config.
-**Files:**
-- `src/shinydex_agent/cli.py` — add `--preset` option to `init`; if provided, look up
-  `REPO_ROOT / "presets" / "gen3" / f"{preset}.yaml"` and copy it to `output` unchanged
-  (preserving comments). If preset name not found, print available presets and exit 1.
-- Add `--list-presets` flag that prints all YAML filenames in `presets/gen3/` (stems only)
-  and exits 0.
-- `tests/test_cli.py` — tests: `init --preset firered_soft_reset` writes a file containing
-  `game_id: pokemon_firered_us`; `init --list-presets` prints `firered_soft_reset`;
-  `init --preset nonexistent` exits 1.
-
----
-
-### CT-8: Write `env.json` artifact at run start *(medium)*
-**Why:** Design doc specifies `runs/<run_id>/env.json`; it's currently never written.
-**Files:**
-- `src/shinydex_agent/core/run_context.py` — add `env_path: Path` field;
-  set to `run_dir / "env.json"` in `RunContext.create()`
-- `src/shinydex_agent/core/orchestrator.py` — after `write_yaml(config_snapshot_path, ...)`
-  write `env.json` via `write_json(run_context.env_path, {...})`. Contents:
-  `platform` (from `platform.system()`), `python_version` (from `platform.python_version()`),
-  `shinydex_agent_version` (hardcode `"dev"` for now), `started_at` (ISO string)
-- `tests/test_orchestrator.py` — assert `(run_context.run_dir / "env.json").exists()`
-  and that it contains `"platform"` key after `Orchestrator.run()`
-
----
-
-### CT-9: `shinydex list` filters: `--status` and `--shiny-only` *(medium)*
-**Why:** With many runs in the DB, filtering is essential UX.
-**Files:**
-- `src/shinydex_agent/storage/db.py` — add optional `status: str | None = None` and
-  `shiny_only: bool = False` params to `list_runs()`; build the `WHERE` clause from them
-- `src/shinydex_agent/cli.py` — add `--status TEXT` and `--shiny-only` options to `list`;
-  pass them through to `list_runs()`
-- `tests/test_storage.py` — tests: store 3 runs with different statuses, filter by
-  `status="completed"` returns only matching runs; `shiny_only=True` returns only
-  runs with `shiny_found=True`
-- `tests/test_cli.py` — test: invoke `list --status completed --json`, verify only
-  matching runs appear
-
----
-
-### CT-10: Add attempt-timing stats to `shinydex stats` *(medium)*
-**Why:** `get_stats()` already queries the attempts table for jitter; adding duration is trivial SQL.
-**Files:**
-- `src/shinydex_agent/storage/db.py` — add `avg_attempt_duration_seconds` (`AVG(duration_seconds)`)
-  and `total_runtime_seconds` (`SUM(duration_seconds)`) to the `attempt_row` query in `get_stats()`;
-  include them in the returned dict (round to 3 decimal places, return `None` if no attempts)
-- `src/shinydex_agent/cli.py` — display the two new fields in `stats` command output
-- `tests/test_storage.py` — assert `get_stats()` returns correct `avg_attempt_duration_seconds`
-  and `total_runtime_seconds` values after `store_attempts()`
-
----
-
-## Open Issues (carry forward until resolved)
-- worktrees/claude venv not set up with uv (user noted); tests run against main repo venv
-
 ## 2026-03-07
 
 **Status:** `dev-restart --config` fully working in `worktrees/claude`. Verified end-to-end.
@@ -311,7 +294,7 @@ The command prints the rendered comparison to stdout (no file written).
 **Pending:**
 - Commit worktrees/claude changes (cli.py `--config` fix, PS1 ROM rename + array fix, AGENTS.md)
 - Verify `gEnemyParty` address for `pokemon_firered_us` in `random_encounter_worker.lua` (marked TODO)
-- CT-7 through CT-10 remain in the Codex queue
+- CT-8 through CT-10 remain in the Codex queue
 
 ## 2026-03-06
 
