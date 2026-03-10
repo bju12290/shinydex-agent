@@ -42,6 +42,7 @@ worktrees/
 # Personal notes
 CONTEXT.md
 docs/leaving-off
+NOTES.md
 
 #diff2tweet
 diff2tweet.yaml

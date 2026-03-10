@@ -1,5 +1,7 @@
 # Project Context
 
+# This file is considered depricated, SESSION_STATE will be the new running source-of-truth.
+
 > **AGENT INSTRUCTIONS:**
 > - Keep entries short and factual — this is a handoff document
 > - When starting a new worktree, copy the latest status into "In progress"
