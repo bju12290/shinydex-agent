@@ -29,6 +29,11 @@ app = typer.Typer(help="CLI entrypoint for local shiny hunting automation.")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEV_RESTART_SCRIPT = REPO_ROOT / "scripts" / "dev" / "restart-mgba-dev.ps1"
+PRESETS_DIR = REPO_ROOT / "presets" / "gen3"
+
+
+def _available_preset_names() -> list[str]:
+    return sorted(path.stem for path in PRESETS_DIR.glob("*.yaml"))
 
 
 def _write_probe_artifacts(
@@ -182,15 +187,42 @@ def _build_dev_restart_command(
 @app.command()
 def init(
     output: Path = typer.Option(Path("agent.yaml"), help="Where to write the starter config."),
+    preset: Optional[str] = typer.Option(
+        None,
+        "--preset",
+        help="Copy a preset from presets/gen3/<name>.yaml instead of rendering the default starter config.",
+    ),
+    list_presets: bool = typer.Option(
+        False,
+        "--list-presets",
+        help="Print the available preset names and exit.",
+    ),
     force: bool = typer.Option(False, "--force", help="Overwrite an existing config file."),
 ) -> None:
     """Write a starter agent config."""
+
+    available_presets = _available_preset_names()
+    if list_presets:
+        for preset_name in available_presets:
+            typer.echo(preset_name)
+        return
 
     if output.exists() and not force:
         raise typer.BadParameter(f"{output} already exists. Pass --force to overwrite it.")
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(render_default_config_yaml(build_default_config()), encoding="utf-8")
+    if preset is not None:
+        preset_path = PRESETS_DIR / f"{preset}.yaml"
+        if not preset_path.exists():
+            typer.echo(f"Preset '{preset}' was not found.")
+            if available_presets:
+                typer.echo("Available presets:")
+                for preset_name in available_presets:
+                    typer.echo(preset_name)
+            raise typer.Exit(code=1)
+        output.write_text(preset_path.read_text(encoding="utf-8"), encoding="utf-8")
+    else:
+        output.write_text(render_default_config_yaml(build_default_config()), encoding="utf-8")
     typer.echo(f"Wrote starter config to {output}")
 
 

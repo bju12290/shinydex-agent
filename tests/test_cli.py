@@ -13,6 +13,34 @@ from shinydex_agent.storage.models import RunRecord
 runner = CliRunner()
 
 
+def test_init_writes_selected_preset(tmp_path: Path) -> None:
+    output_path = tmp_path / "agent.yaml"
+
+    result = runner.invoke(cli.app, ["init", "--preset", "firered_soft_reset", "--output", str(output_path)])
+
+    assert result.exit_code == 0
+    assert "Wrote starter config" in result.stdout
+    assert "game_id: pokemon_firered_us" in output_path.read_text(encoding="utf-8")
+
+
+def test_init_lists_available_presets() -> None:
+    result = runner.invoke(cli.app, ["init", "--list-presets"])
+
+    assert result.exit_code == 0
+    assert "firered_soft_reset" in result.stdout
+
+
+def test_init_fails_for_unknown_preset(tmp_path: Path) -> None:
+    output_path = tmp_path / "agent.yaml"
+
+    result = runner.invoke(cli.app, ["init", "--preset", "nonexistent", "--output", str(output_path)])
+
+    assert result.exit_code == 1
+    assert "Preset 'nonexistent' was not found." in result.stdout
+    assert "firered_soft_reset" in result.stdout
+    assert not output_path.exists()
+
+
 def test_dev_restart_invokes_powershell(monkeypatch) -> None:
     script_path = Path("C:/repo/scripts/dev/restart-mgba-dev.ps1")
     monkeypatch.setattr(cli, "REPO_ROOT", Path("C:/repo"))
