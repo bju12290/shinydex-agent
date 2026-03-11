@@ -36,3 +36,34 @@ None.
 
 ## Next Step
 Shiny catch sequence (Milestone 3). When `is_shiny=true` is returned by the Lua worker, the agent needs to execute a catch sequence rather than flee.
+
+Solution: Memory-read the Poke Balls pocket
+
+  We already have gSaveBlock1Ptr working and read RAM routinely (HP, position,
+  species). The Poke Balls pocket is a fixed-offset array of {item_id: u16,
+  quantity: u16} structs inside gSaveBlock1. We read the pocket, scan for the
+  first preferred ball with quantity > 0, get its slot index, navigate by that
+  count of Down presses + A. Navigation is then 100% deterministic.
+
+  Config would be something like:
+  catch:
+    preferred_balls: [Ultra Ball, Great Ball, Poke Ball]
+    max_attempts: 10
+
+  Fits perfectly with the existing pattern. The LLM sets preferred_balls at
+  hunt-start and never touches it again.
+
+Sequence:
+  1. Worker returns is_shiny=true → Python tells Lua to run catch sequence instead
+   of flee
+  2. Lua: open BAG → navigate to Poke Balls tab → read pocket from RAM → find
+  first preferred ball → throw
+  3. Wait for catch result checkpoint (success / broke free / ran)
+  4. Loop on broke free; fail gracefully if out of preferred balls
+  5. On success: dismiss nickname prompt (no nickname for now), return caught
+  result to Python
+  6. Python stops the run, saves the result, screenshots
+
+  The only new infrastructure needed is: the bag pocket memory layout + item IDs
+  for FireRed, which we can discover the same way we found gBattleMainFunc
+  (pointer probe or memory watch).
