@@ -95,6 +95,14 @@ class RandomEncounterLuaClient:
             f"max_flee_attempts={config.method.max_flee_attempts}",
             f"flee_hp_threshold={config.method.heal_hp_threshold}",
             f"route_actions={self._encode_actions(config.method.route_actions)}",
+            *(
+                [
+                    f"home_tile_x={config.method.home_tile.x}",
+                    f"home_tile_y={config.method.home_tile.y}",
+                ]
+                if config.method.home_tile is not None
+                else []
+            ),
         ]
         return "\t".join(fields) + "\n"
 

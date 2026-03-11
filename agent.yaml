@@ -52,11 +52,14 @@ method:
       buttons: [Left, Right]
       checkpoint: firered_in_wild_battle
       duration_frames: 18000
-      tap_interval_frames: 20
+      tap_interval_frames: 17
   max_steps_per_attempt: 3600
   max_flee_attempts: 5
   heal_strategy: none
   heal_hp_threshold: 0.3
+  home_tile:
+    x: 6
+    y: 33
   capture_encounter_screenshot: true
   capture_shiny_screenshot: true
   debug_logging: false

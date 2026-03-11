@@ -154,6 +154,13 @@ class SoftResetStarterConfig(BaseModel):
         return self
 
 
+class HomeTileConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    x: int = Field(ge=0)  # tile X coordinate to return to after each encounter or walk timeout
+    y: int = Field(ge=0)  # tile Y coordinate to return to after each encounter or walk timeout
+
+
 class RandomEncounterConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -166,6 +173,7 @@ class RandomEncounterConfig(BaseModel):
     max_flee_attempts: int = Field(default=5, ge=0)
     heal_strategy: Literal["none", "potion", "pokemon_center"] = "none"
     heal_hp_threshold: float = Field(default=0.3, gt=0, le=1.0)
+    home_tile: Optional[HomeTileConfig] = None
     capture_encounter_screenshot: bool = True
     capture_shiny_screenshot: bool = True
     debug_logging: bool = False
