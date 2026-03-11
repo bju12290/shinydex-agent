@@ -161,6 +161,15 @@ class HomeTileConfig(BaseModel):
     y: int = Field(ge=0)  # tile Y coordinate to return to after each encounter or walk timeout
 
 
+class CatchConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    preferred_balls: list[str] = Field(
+        default_factory=lambda: ["Ultra Ball", "Great Ball", "Poke Ball"]
+    )
+    max_throw_attempts: int = Field(default=10, ge=1)
+
+
 class RandomEncounterConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -174,6 +183,7 @@ class RandomEncounterConfig(BaseModel):
     heal_strategy: Literal["none", "potion", "pokemon_center"] = "none"
     heal_hp_threshold: float = Field(default=0.3, gt=0, le=1.0)
     home_tile: Optional[HomeTileConfig] = None
+    catch: Optional[CatchConfig] = None
     capture_encounter_screenshot: bool = True
     capture_shiny_screenshot: bool = True
     debug_logging: bool = False

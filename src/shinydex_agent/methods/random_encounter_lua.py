@@ -7,6 +7,23 @@ from typing import Any
 from shinydex_agent.config.models import AgentConfig, InputActionConfig
 from shinydex_agent.emulator.errors import EmulatorCommandError, EmulatorConnectionError
 
+# Gen 3 item IDs — verified 2026-03-11 via mGBA memory scan (FireRed US).
+# Master Ball=1, Ultra Ball=2, Great Ball=3, Poke Ball=4 (descending, not ascending).
+BALL_NAME_TO_ITEM_ID: dict[str, int] = {
+    "Master Ball": 1,
+    "Ultra Ball": 2,
+    "Great Ball": 3,
+    "Poke Ball": 4,
+    "Safari Ball": 5,
+    "Net Ball": 6,
+    "Dive Ball": 7,
+    "Nest Ball": 8,
+    "Repeat Ball": 9,
+    "Timer Ball": 10,
+    "Luxury Ball": 11,
+    "Premier Ball": 12,
+}
+
 
 @dataclass(slots=True)
 class RandomEncounterLuaClient:
@@ -103,6 +120,18 @@ class RandomEncounterLuaClient:
                 if config.method.home_tile is not None
                 else []
             ),
+            *(
+                [
+                    "catch_enabled=1",
+                    f"catch_max_throw_attempts={config.method.catch.max_throw_attempts}",
+                    "catch_preferred_balls=" + ",".join(
+                        str(BALL_NAME_TO_ITEM_ID.get(name, 0))
+                        for name in config.method.catch.preferred_balls
+                    ),
+                ]
+                if config.method.catch is not None
+                else []
+            ),
         ]
         return "\t".join(fields) + "\n"
 
@@ -145,6 +174,9 @@ class RandomEncounterLuaClient:
                 "level": int(payload["level"]),
                 "hp": int(payload["hp"]),
                 "max_hp": int(payload["max_hp"]),
+                "caught": int(payload.get("caught", "0")) == 1,
+                "catch_throws": int(payload.get("catch_throws", "0")),
+                "catch_ball_id": int(payload.get("catch_ball_id", "0")),
             }
         except KeyError as exc:
             raise EmulatorCommandError(f"Incomplete Lua worker response: {response}") from exc

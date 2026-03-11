@@ -34,6 +34,9 @@ class EncounterAttemptResult:
     ot_id: int
     shiny_value: int
     is_shiny: bool
+    caught: bool = False
+    catch_throws: int = 0
+    catch_ball_id: int = 0
 
 
 @dataclass(slots=True)
@@ -123,6 +126,9 @@ class RandomEncounterRunner(MethodRunner):
             ot_id=observed["ot_id"],
             shiny_value=observed["shiny_value"],
             is_shiny=observed["is_shiny"],
+            caught=observed.get("caught", False),
+            catch_throws=observed.get("catch_throws", 0),
+            catch_ball_id=observed.get("catch_ball_id", 0),
         )
         return asdict(result)
 
@@ -246,6 +252,20 @@ class RandomEncounterRunner(MethodRunner):
                 if self.config.method.capture_shiny_screenshot:
                     self.emulator.capture_screenshot(
                         self.run_context.frames_dir / f"attempt_{attempt_number:04d}_shiny.png"
+                    )
+                if self.config.method.catch is not None:
+                    append_timeline_event(
+                        self.run_context.timeline_path,
+                        TimelineEvent(
+                            event="shiny_caught" if attempt["caught"] else "shiny_catch_failed",
+                            timestamp=utc_now(),
+                            details={
+                                "attempt": attempt["attempt"],
+                                "caught": attempt["caught"],
+                                "catch_throws": attempt["catch_throws"],
+                                "catch_ball_id": attempt["catch_ball_id"],
+                            },
+                        ),
                     )
                 if policy.stop_on_shiny:
                     break

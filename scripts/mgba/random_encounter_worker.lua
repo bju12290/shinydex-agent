@@ -20,6 +20,15 @@
 --   PROFILES[game_id].enemyPartyAddress — the address of gEnemyParty in WRAM.
 --   Marked TODO for each game; verify via debug_logging + memory inspection.
 
+-- ---------------------------------------------------------------------------
+-- TEST FLAGS — set these to true during local testing, revert before merging.
+-- ---------------------------------------------------------------------------
+-- CATCH_ALL_ENCOUNTERS: when true, the catch sequence runs on every encounter
+-- (not just shinies). Lets you test the full bag-navigation + throw flow without
+-- needing a shiny. Requires catch_enabled to be sent by Python (i.e. catch: in agent.yaml).
+local CATCH_ALL_ENCOUNTERS = false
+-- ---------------------------------------------------------------------------
+
 local _src = debug.getinfo(1, "S").source:gsub("^@", "")
 local _dir = _src:match("^(.*[/\\])") or ""
 local FireredUtils = dofile(_dir .. "firered_utils.lua")
@@ -89,6 +98,16 @@ local ENEMY_PROFILES = {
 		enemyPartyAddress = 0x030044C8,
 	},
 }
+
+-- Poke Balls pocket layout in gSaveBlock1.
+-- Verified 2026-03-11 via mGBA console scan: itemId=1 first appears at gSaveBlock1Base+0x0430.
+local POKEBALLS_POCKET_OFFSET = 0x0430
+local POKEBALLS_POCKET_SLOTS  = 16
+-- Last-used bag pocket index stored in gSaveBlock1 (u8, 1-indexed: 1=Items, 2=KeyItems, 3=PokeBalls, 4=TMHM).
+-- Verify: open bag, change pocket, confirm byte at base+0x05C8 changes accordingly.
+local LAST_USED_BAG_POCKET_OFFSET = 0x05C8
+local BATTLE_BAG_POCKET_COUNT = 4
+local POKEBALLS_POCKET_INDEX  = 3  -- 1-indexed
 
 local RUNTIME_PROFILES = {
 	pokemon_firered_us = {
@@ -781,6 +800,130 @@ local function readPlayerTilePos(gameId)
 	return emu:read16(base + 0), emu:read16(base + 2)
 end
 
+-- Splits a comma-separated string of integers into an array of numbers.
+local function parseCatchBalls(value)
+	local ids = {}
+	if value == nil or value == "" then
+		return ids
+	end
+	for token in string.gmatch(value, "([^,]+)") do
+		local n = tonumber(token)
+		if n then
+			table.insert(ids, n)
+		end
+	end
+	return ids
+end
+
+-- Reads the Poke Balls pocket (16 slots × {itemId, quantity}) from gSaveBlock1.
+-- Returns array of {itemId, quantity} or nil if unreadable.
+local function readPokeBallsPocket(gameId)
+	local profile = RUNTIME_PROFILES[gameId]
+	if not profile or not profile.gSaveBlock1Ptr then
+		return nil
+	end
+	local base = emu:read32(profile.gSaveBlock1Ptr)
+	if base == 0 then
+		return nil
+	end
+	local pocketBase = base + POKEBALLS_POCKET_OFFSET
+	local slots = {}
+	for i = 0, POKEBALLS_POCKET_SLOTS - 1 do
+		local itemId = emu:read16(pocketBase + i * 4)
+		local quantity = emu:read16(pocketBase + i * 4 + 2)
+		table.insert(slots, { itemId = itemId, quantity = quantity })
+	end
+	return slots
+end
+
+-- Scans the Poke Balls pocket in priority order.
+-- Returns (slotIndex_1based, itemId, upPressesFromCancel) for the first matching ball,
+-- or (nil, nil, nil) if none found.
+--
+-- In FireRed's in-battle bag the item cursor starts at Cancel (bottom of list).
+-- Only non-empty slots are shown; upPressesFromCancel = totalVisible - visualPos + 1,
+-- where visualPos is the 1-based position among non-empty slots (1 = top of list).
+--
+-- NOTE: Item quantities are XOR-encrypted with the save security key in FireRed, so
+-- quantity > 0 is unreliable for detecting empty slots. Item IDs are NOT encrypted —
+-- empty slots have itemId=0, occupied slots have their real item ID. Use itemId > 0.
+local function findPreferredBall(gameId, preferredIds)
+	local slots = readPokeBallsPocket(gameId)
+	if slots == nil then
+		return nil, nil, nil
+	end
+	-- Build the visible (non-empty) slot list using itemId > 0, not quantity > 0.
+	-- Quantities are XOR-encrypted; empty slots have itemId=0 regardless of encryption.
+	local visibleSlots = {}
+	for slotIdx, slot in ipairs(slots) do
+		if slot.itemId > 0 then
+			table.insert(visibleSlots, { slotIdx = slotIdx, itemId = slot.itemId })
+		end
+	end
+	local totalVisible = #visibleSlots
+	for _, targetId in ipairs(preferredIds) do
+		for visualPos, visible in ipairs(visibleSlots) do
+			if visible.itemId == targetId then
+				local upPresses = totalVisible - visualPos + 1
+				return visible.slotIdx, targetId, upPresses
+			end
+		end
+	end
+	return nil, nil, nil
+end
+
+-- Reads the last-used bag pocket index (1-indexed) from gSaveBlock1.
+-- Returns a value clamped to [1, BATTLE_BAG_POCKET_COUNT]; defaults to 1 on bad reads.
+local function readLastUsedBagPocket(gameId)
+	local profile = RUNTIME_PROFILES[gameId]
+	if not profile or not profile.gSaveBlock1Ptr then
+		return 1
+	end
+	local base = emu:read32(profile.gSaveBlock1Ptr)
+	if base == 0 then
+		return 1
+	end
+	local pocket = emu:read8(base + LAST_USED_BAG_POCKET_OFFSET)
+	if pocket < 1 or pocket > BATTLE_BAG_POCKET_COUNT then
+		return 1
+	end
+	return pocket
+end
+
+-- Sends a RESULT with all Pokemon fields plus catch outcome fields.
+-- If caught=true, sets canSkipLoadstate so the next attempt starts from the
+-- post-catch overworld instead of reloading the savestate (same as flee).
+local function completeWorkerCatch(observed, caught, throws, ballId)
+	local attempt = worker and worker.attempt or 0
+	workerLog(
+		"completeWorkerCatch attempt=" .. tostring(attempt) ..
+		" caught=" .. (caught and "1" or "0") ..
+		" throws=" .. tostring(throws) ..
+		" ballId=" .. tostring(ballId)
+	)
+	if caught then
+		persistentState.canSkipLoadstate = true
+	end
+	worker = nil
+	emu:setKeys(0)
+	sendResult({
+		"status=ok",
+		"attempt=" .. tostring(attempt),
+		"pid=" .. observed.pid,
+		"personality=" .. observed.personality,
+		"ot_id=" .. observed.otId,
+		"shiny_value=" .. observed.shinyValue,
+		"is_shiny=" .. (observed.isShiny and "1" or "0"),
+		"species=" .. observed.species,
+		"level=" .. observed.level,
+		"hp=" .. observed.hp,
+		"max_hp=" .. observed.maxHp,
+		"caught=" .. (caught and "1" or "0"),
+		"catch_throws=" .. tostring(throws),
+		"catch_ball_id=" .. tostring(ballId),
+	})
+end
+
 local function initializeWorker(payload)
 	local rawActions = parseActions(payload.route_actions or "")
 	worker = {
@@ -813,6 +956,20 @@ local function initializeWorker(payload)
 			x = tonumber(payload.home_tile_x),
 			y = tonumber(payload.home_tile_y),
 		} or nil,
+		catchEnabled            = payload.catch_enabled == "1",
+		catchMaxThrows          = tonumber(payload.catch_max_throw_attempts) or 10,
+		catchPreferredBalls     = parseCatchBalls(payload.catch_preferred_balls or ""),
+		catchEncountered        = nil,
+		catchThrows             = 0,
+		catchBallId             = 0,
+		catchBallSlot           = -1,
+		catchSlotNavOffset      = 0,
+		catchPocketNavPresses   = 0,
+		catchPocketNavRemaining = 0,
+		catchPocketNavPhase     = "press",
+		catchSlotNavRemaining   = 0,
+		catchNavPhase           = "press",
+		stageCatchBTapFrame     = 0,
 	}
 	workerLog(
 		"initializeWorker attempt=" .. tostring(worker.attempt) ..
@@ -913,6 +1070,7 @@ local function startNextAction()
 		end
 		-- If flee is configured and encounter is not shiny, flee rather than reloading savestate.
 		local shouldFlee = worker.maxFleeAttempts > 0 and not result.isShiny
+			and not (CATCH_ALL_ENCOUNTERS and worker.catchEnabled)
 		if shouldFlee then
 			local hp, maxHp = readPlayerHp(worker.gameId, worker.partySlot)
 			local hpFraction = (maxHp ~= nil and maxHp > 0) and (hp / maxHp) or 1.0
@@ -933,6 +1091,33 @@ local function startNextAction()
 			worker.fleeEncountered = result
 			worker.fleeAttempts = 0
 			worker.fleeNavigated = false
+		elseif (result.isShiny or CATCH_ALL_ENCOUNTERS) and worker.catchEnabled then
+			-- Shiny + catch configured: attempt to catch the Pokemon.
+			-- (CATCH_ALL_ENCOUNTERS=true overrides the shiny requirement for testing.)
+			local slotIndex, ballId, upPresses = findPreferredBall(worker.gameId, worker.catchPreferredBalls)
+			if slotIndex == nil then
+				debugLog("frame=" .. tostring(emu:currentFrame()) .. " shiny: no balls available; skipping catch")
+				completeWorkerCatch(result, false, 0, 0)
+				return
+			end
+			worker.catchEncountered = result
+			worker.catchBallSlot = slotIndex
+			worker.catchBallId = ballId
+			worker.catchThrows = 0
+			-- In-battle bag cursor starts at Cancel (bottom). Navigate Up to reach the ball.
+			worker.catchSlotNavOffset = upPresses
+			local lastPocket = readLastUsedBagPocket(worker.gameId)
+			worker.catchPocketNavPresses = (POKEBALLS_POCKET_INDEX - lastPocket) % BATTLE_BAG_POCKET_COUNT
+			debugLog(
+				"frame=" .. tostring(emu:currentFrame()) ..
+				" shiny: beginning catch sequence" ..
+				" ballId=" .. tostring(ballId) ..
+				" slot=" .. tostring(slotIndex) ..
+				" upPresses=" .. tostring(upPresses) ..
+				" pocketNavPresses=" .. tostring(worker.catchPocketNavPresses)
+			)
+			worker.stage = "catch_text_wait"
+			worker.stageFramesRemaining = 300
 		else
 			completeWorker(result)
 		end
@@ -1489,6 +1674,388 @@ local function processWorkerFrame()
 		worker.repeatIndex = 0
 		worker.recoveryMode = true
 		worker.stage = "next_action"
+		return
+	end
+
+	-- Catch stages: entered after a shiny encounter when catch is enabled.
+	-- Battle action menu grid: [FIGHT][BAG] / [POKEMON][RUN]. Cursor starts at FIGHT.
+	-- BAG = Right once from FIGHT. Bag pocket cursor remembers last-used pocket between openings.
+
+	if worker.stage == "catch_text_wait" then
+		-- Wait for "A wild X appeared!" text. Same timing as flee: firered_battle_intro_ready
+		-- fires at ~frame 269 of the battle intro. 300-frame hard timeout fallback.
+		emu:setKeys(0)
+		if isCheckpointSatisfied("firered_battle_intro_ready") then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch_text_wait: intro_ready satisfied")
+			worker.stage = "catch_text_buffer"
+			worker.stageFramesRemaining = 30
+			return
+		end
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch_text_wait: timed out, proceeding")
+			worker.stage = "catch_text_dismiss"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "catch_text_buffer" then
+		-- Fixed cushion after firered_battle_intro_ready fires, before pressing A.
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			worker.stage = "catch_text_dismiss"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "catch_text_dismiss" then
+		-- Press A to dismiss the "A wild X appeared!" dialog.
+		emu:setKeys(BUTTON_BITS["A"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			worker.stage = "catch_menu_wait"
+			worker.stageFramesRemaining = 600
+		end
+		return
+	end
+
+	if worker.stage == "catch_menu_wait" then
+		-- Wait for battle action menu (firered_battle_action_ready). 600-frame timeout fallback.
+		emu:setKeys(0)
+		if isCheckpointSatisfied("firered_battle_action_ready") then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch_menu_wait: action_ready satisfied")
+			worker.stage = "catch_menu_buffer"
+			worker.stageFramesRemaining = 45
+			return
+		end
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch_menu_wait: timed out, proceeding")
+			worker.stage = "catch_nav_to_bag"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "catch_menu_buffer" then
+		-- Fixed cushion after action menu is ready, before navigating.
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			worker.stage = "catch_nav_to_bag"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "catch_nav_to_bag" then
+		-- Press Right from FIGHT cursor to reach BAG.
+		emu:setKeys(BUTTON_BITS["Right"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			worker.stage = "catch_nav_to_bag_gap"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "catch_nav_to_bag_gap" then
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			worker.stage = "catch_open_bag"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "catch_open_bag" then
+		-- Press A to open the bag (or re-open on retry; cursor is already on BAG).
+		emu:setKeys(BUTTON_BITS["A"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			worker.stage = "catch_bag_open_wait"
+			worker.stageFramesRemaining = 60
+		end
+		return
+	end
+
+	if worker.stage == "catch_bag_open_wait" then
+		-- Fixed wait for bag to fully open, then route to pocket nav or slot nav.
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			if worker.catchPocketNavPresses > 0 then
+				worker.catchPocketNavRemaining = worker.catchPocketNavPresses
+				worker.catchPocketNavPhase = "press"
+				worker.stage = "catch_pocket_nav"
+				worker.stageFramesRemaining = 8
+			elseif worker.catchSlotNavOffset > 0 then
+				worker.catchSlotNavRemaining = worker.catchSlotNavOffset
+				worker.catchNavPhase = "press"
+				worker.stage = "catch_slot_nav"
+				worker.stageFramesRemaining = 8
+			else
+				worker.stage = "catch_select_ball"
+				worker.stageFramesRemaining = 8
+			end
+		end
+		return
+	end
+
+	if worker.stage == "catch_pocket_nav" then
+		-- Navigate to PokeBalls pocket by pressing Right (looped with press+gap phases).
+		if worker.catchPocketNavPhase == "press" then
+			emu:setKeys(BUTTON_BITS["Right"])
+			worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+			if worker.stageFramesRemaining <= 0 then
+				emu:setKeys(0)
+				worker.catchPocketNavRemaining = worker.catchPocketNavRemaining - 1
+				worker.catchPocketNavPhase = "gap"
+				worker.stageFramesRemaining = 8
+			end
+		else
+			emu:setKeys(0)
+			worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+			if worker.stageFramesRemaining <= 0 then
+				if worker.catchPocketNavRemaining > 0 then
+					worker.catchPocketNavPhase = "press"
+					worker.stageFramesRemaining = 8
+				elseif worker.catchSlotNavOffset > 0 then
+					worker.catchSlotNavRemaining = worker.catchSlotNavOffset
+					worker.catchNavPhase = "press"
+					worker.stage = "catch_slot_nav"
+					worker.stageFramesRemaining = 8
+				else
+					worker.stage = "catch_select_ball"
+					worker.stageFramesRemaining = 8
+				end
+			end
+		end
+		return
+	end
+
+	if worker.stage == "catch_slot_nav" then
+		-- Navigate Up from Cancel to the target ball slot (press+gap loop).
+		-- In-battle bag cursor starts at Cancel; each Up press moves one slot toward the top.
+		if worker.catchNavPhase == "press" then
+			emu:setKeys(BUTTON_BITS["Up"])
+			worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+			if worker.stageFramesRemaining <= 0 then
+				emu:setKeys(0)
+				worker.catchSlotNavRemaining = worker.catchSlotNavRemaining - 1
+				worker.catchNavPhase = "gap"
+				worker.stageFramesRemaining = 8
+			end
+		else
+			emu:setKeys(0)
+			worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+			if worker.stageFramesRemaining <= 0 then
+				if worker.catchSlotNavRemaining > 0 then
+					worker.catchNavPhase = "press"
+					worker.stageFramesRemaining = 8
+				else
+					worker.stage = "catch_select_ball"
+					worker.stageFramesRemaining = 8
+				end
+			end
+		end
+		return
+	end
+
+	if worker.stage == "catch_select_ball" then
+		-- Press A to highlight the ball (opens the "Use <Ball>? YES / NO" confirmation screen).
+		emu:setKeys(BUTTON_BITS["A"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			-- Wait for the YES/NO confirmation screen to appear before pressing A again.
+			worker.stage = "catch_confirm_buffer"
+			worker.stageFramesRemaining = 30
+		end
+		return
+	end
+
+	if worker.stage == "catch_confirm_buffer" then
+		-- Fixed wait for "Use <Ball>? YES / NO" screen to appear after selecting the ball.
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			worker.stage = "catch_confirm_yes"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "catch_confirm_yes" then
+		-- Press A to confirm YES on the "Use <Ball>?" screen. Cursor defaults to YES (top).
+		emu:setKeys(BUTTON_BITS["A"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			worker.catchThrows = worker.catchThrows + 1
+			worker.stage = "catch_throw_wait"
+			worker.stageFramesRemaining = 600
+		end
+		return
+	end
+
+	if worker.stage == "catch_throw_wait" then
+		-- Wait for throw result message (firered_battle_message_ready). 600-frame timeout.
+		-- TODO: replace with firered_catch_bag_ready when confirmed via probe pass.
+		emu:setKeys(0)
+		if isCheckpointSatisfied("firered_battle_message_ready") then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch_throw_wait: message_ready satisfied")
+			worker.stage = "catch_throw_buffer"
+			worker.stageFramesRemaining = 30
+			return
+		end
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch_throw_wait: timed out, proceeding")
+			worker.stage = "catch_throw_dismiss"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "catch_throw_buffer" then
+		-- Fixed cushion after message_ready fires before pressing A.
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			worker.stage = "catch_throw_dismiss"
+			worker.stageFramesRemaining = 8
+		end
+		return
+	end
+
+	if worker.stage == "catch_throw_dismiss" then
+		-- Press A to dismiss "Gotcha!" or "Oh no! Broke free!".
+		emu:setKeys(BUTTON_BITS["A"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			worker.stage = "catch_post_dismiss_wait"
+			worker.stageFramesRemaining = 60
+			worker.stageCatchBTapFrame = 0
+		end
+		return
+	end
+
+	if worker.stage == "catch_post_dismiss_wait" then
+		-- Check outcome: overworld = caught, action menu = broke free, timeout = catch animation still running.
+		emu:setKeys(0)
+		if isCheckpointSatisfied("firered_overworld_ready") then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch succeeded; back in overworld")
+			worker.stage = "catch_overworld_settle"
+			worker.stageFramesRemaining = 60
+			return
+		end
+		if isCheckpointSatisfied("firered_battle_action_ready") then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch broke free; action menu ready")
+			worker.stage = "catch_broke_free"
+			return
+		end
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			-- Timeout: likely in catch animation; switch to B-tap loop to dismiss screens.
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch_post_dismiss_wait: timeout; entering dismiss flow")
+			worker.stage = "catch_dismiss_caught_flow"
+			worker.stageFramesRemaining = 1800
+			worker.stageCatchBTapFrame = emu:currentFrame()
+		end
+		return
+	end
+
+	if worker.stage == "catch_dismiss_caught_flow" then
+		-- Tap B every 30 frames until firered_overworld_ready (catch succeeded).
+		if isCheckpointSatisfied("firered_overworld_ready") then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch succeeded (dismiss flow)")
+			worker.stage = "catch_overworld_settle"
+			worker.stageFramesRemaining = 60
+			return
+		end
+		-- Faint edge case: if HP drops to 0, complete as failed catch.
+		local hp = readPlayerHp(worker.gameId, worker.partySlot)
+		if hp ~= nil and hp == 0 then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch: player fainted during catch; failing")
+			completeWorkerCatch(worker.catchEncountered, false, worker.catchThrows, worker.catchBallId)
+			return
+		end
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			failWorker("catch_dismiss_caught_flow: timed out waiting for overworld after catch")
+			return
+		end
+		local currentFrame = emu:currentFrame()
+		if currentFrame >= worker.stageCatchBTapFrame then
+			emu:setKeys(BUTTON_BITS["B"])
+			worker.stageCatchBTapFrame = currentFrame + 30
+		else
+			emu:setKeys(0)
+		end
+		return
+	end
+
+	if worker.stage == "catch_overworld_settle" then
+		-- Fixed settle wait after catching; then complete with caught=true.
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			completeWorkerCatch(worker.catchEncountered, true, worker.catchThrows, worker.catchBallId)
+		end
+		return
+	end
+
+	if worker.stage == "catch_broke_free" then
+		-- Ball broke free. Check if we should retry or give up.
+		-- catchThrows was already incremented in catch_select_ball.
+		if worker.catchThrows >= worker.catchMaxThrows then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch: max throws reached; giving up")
+			completeWorkerCatch(worker.catchEncountered, false, worker.catchThrows, worker.catchBallId)
+			return
+		end
+		-- Re-find preferred ball (to check availability; inventory may have changed).
+		local slotIndex, ballId, _ = findPreferredBall(worker.gameId, worker.catchPreferredBalls)
+		if slotIndex == nil then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch: no balls remaining; giving up")
+			completeWorkerCatch(worker.catchEncountered, false, worker.catchThrows, worker.catchBallId)
+			return
+		end
+		worker.catchBallSlot = slotIndex
+		worker.catchBallId = ballId
+		-- Bag action-menu cursor stays on BAG; bag pocket cursor stays on PokeBalls;
+		-- bag item cursor stays on the last-thrown ball. No navigation needed at all.
+		worker.catchPocketNavPresses = 0
+		worker.catchSlotNavOffset = 0
+		-- Action menu cursor stays on BAG; press A again to re-open bag.
+		debugLog(
+			"frame=" .. tostring(emu:currentFrame()) ..
+			" catch broke free; retrying" ..
+			" throw=" .. tostring(worker.catchThrows) ..
+			" ballId=" .. tostring(ballId) ..
+			" slot=" .. tostring(slotIndex)
+		)
+		worker.stage = "catch_retry_menu_buffer"
+		worker.stageFramesRemaining = 30
+		return
+	end
+
+	if worker.stage == "catch_retry_menu_buffer" then
+		-- Brief buffer before re-opening the bag after a broke-free.
+		emu:setKeys(0)
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			worker.stage = "catch_open_bag"
+			worker.stageFramesRemaining = 8
+		end
 		return
 	end
 
