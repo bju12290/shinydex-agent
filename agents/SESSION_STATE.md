@@ -23,8 +23,7 @@ Relevant to the current goal:
 - Run tests with: `.venv/Scripts/python.exe -m pytest tests/`
 
 ## Open Problems
-- Root cause of dropped movement inputs not yet confirmed: could be tap_interval_frames too short, B-hold not being maintained across frames, or the alternating-direction logic releasing both buttons simultaneously for one frame.
-- Dropped input consistently appears to occur on the 5th walking input. 4 tiles are moved successfully, the 5th  movement is ignored. 
+- Player position drifts across attempts with no savestate to reset it (savestates are intentionally avoided to allow RNG advancement). Drift is bounded per flee sequence by `max_flee_attempts`, but accumulates long-term across the full hunt session.
 
 ## Recent Changes
 - Implemented full flee-and-continue loop in `random_encounter_worker.lua` (replaces loadstate-per-attempt).
@@ -32,6 +31,7 @@ Relevant to the current goal:
 - Added 30f/45f/30f fixed buffers after each checkpoint before sending input (text/menu/result stages).
 - Confirmed `firered_battle_intro_ready` fires at frame ~269 of the 300f intro window (3-pass probe).
 - `shinydex init --preset` and `--list-presets` flags shipped (CT-7).
+- Root cause of dropped movement inputs identified: LCM(step_duration, tap_interval_frames) collision. Walk speed 16f/tile, old default 20f interval → LCM=80 → collision every 5 steps. Fixed: changed `walk_until` default tap_interval_frames from 20 to 17 (coprime with 16, pushes collision to every 17 steps).
 
 ## Next Step
-Read `random_encounter_worker.lua` `walk_until` implementation and identify why inputs are being dropped. Likely starting points: tap_interval_frames value, how B is held across the alternation, and whether there is a one-frame gap between releasing one direction and pressing the next.
+Implement in-Lua position monitoring and home-zone correction for `random_encounter_worker.lua` to solve long-term position drift. After each flee, read player tile coords from FireRed RAM, compare against a configured home zone (valid grass tiles), and execute a correction walk if outside bounds. Zero LLM involvement, zero token cost — fully autonomous.

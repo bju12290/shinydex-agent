@@ -14,3 +14,5 @@
 - Sentinel file (runs/STOP) for graceful stop: avoids signals, works cross-platform, runner polls and deletes it.
 - Relative paths in config (state_path, etc.) resolved against the config file directory, not CWD: presets are portable regardless of where the CLI is invoked from.
 - Text-speed FAST assumed throughout all flee timing: buffer values are tuned for FAST; SLOW text would require larger buffers.
+- walk_until tap_interval_frames default is 17 (not 20): 20 has LCM(16,20)=80 with walk speed 16f/tile, causing a dropped input every 5 steps. 17 is coprime with 16, pushing the collision to every 17 steps. Any future default must be coprime with 16 (i.e. odd and not a multiple of 8).
+- In-Lua position monitoring and home-zone correction for random encounter drift: after each flee, the Lua worker reads player tile coords from FireRed RAM and executes a correction walk back to the configured home zone if outside it. No loadstates, no LLM involvement, no token cost. The LLM's role at hunt-start is to choose a home zone with enough spatial margin to tolerate drift between correction cycles.
