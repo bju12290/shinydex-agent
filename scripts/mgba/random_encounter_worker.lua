@@ -102,6 +102,9 @@ local RUNTIME_PROFILES = {
 		-- Discovered empirically via pointer_probe.lua IWRAM scan (2026-03-07).
 		-- Changes between every major battle phase; stable across 3 encounters × 3 passes.
 		gBattleMainFuncAddr = 0x03004F84,
+		-- gSaveBlock1Ptr: IWRAM pointer to gSaveBlock1. pos.x (u16) at offset +0, pos.y (u16) at +2.
+		-- Verified 0x03005008 via probe-pos (2026-03-10). Used by home_tile correction.
+		gSaveBlock1Ptr = 0x03005008,
 	},
 }
 
@@ -764,6 +767,20 @@ local function readPlayerHp(gameId, partySlot)
 	return emu:read16(address + 86), emu:read16(address + 88)
 end
 
+-- Returns (tileX, tileY) for the player's current map position, or (nil, nil) if unavailable.
+-- Reads gSaveBlock1.pos via the IWRAM pointer (gSaveBlock1Ptr). pos.x at +0, pos.y at +2 (u16 each).
+local function readPlayerTilePos(gameId)
+	local profile = RUNTIME_PROFILES[gameId]
+	if not profile or not profile.gSaveBlock1Ptr then
+		return nil, nil
+	end
+	local base = emu:read32(profile.gSaveBlock1Ptr)
+	if base == 0 then
+		return nil, nil
+	end
+	return emu:read16(base + 0), emu:read16(base + 2)
+end
+
 local function initializeWorker(payload)
 	local rawActions = parseActions(payload.route_actions or "")
 	worker = {
@@ -792,6 +809,10 @@ local function initializeWorker(payload)
 		fleeAttempts = 0,
 		fleeNavigated = false,
 		recoveryMode = false,
+		homeTile = (payload.home_tile_x ~= nil and payload.home_tile_x ~= "") and {
+			x = tonumber(payload.home_tile_x),
+			y = tonumber(payload.home_tile_y),
+		} or nil,
 	}
 	workerLog(
 		"initializeWorker attempt=" .. tostring(worker.attempt) ..
@@ -946,12 +967,19 @@ local function startNextAction()
 		worker.stageNextTapFrame = emu:currentFrame()
 	elseif action.kind == "walk_until" then
 		-- Hold B + alternate between action.buttons[1] and action.buttons[2] until checkpoint fires.
-		worker.stage = "walk_until"
+		-- If home_tile is configured, pass through home_zone_check first to correct drift.
 		worker.stageFramesRemaining = action.durationFrames
 		worker.stageCheckpoint = action.checkpoint
-		worker.stageTapIntervalFrames = action.tapIntervalFrames > 0 and action.tapIntervalFrames or 20
+		worker.stageTapIntervalFrames = action.tapIntervalFrames > 0 and action.tapIntervalFrames or 17
 		worker.stageWalkDirIndex = 1
 		worker.stageWalkFramesHeld = 0
+		worker.stageWalkZoneCheckFrames = 300
+		if worker.homeTile then
+			worker.stage = "home_zone_check"
+			worker.stageCorrectionFramesTotal = 0
+		else
+			worker.stage = "walk_until"
+		end
 	else
 		local buttons = {}
 		if action.button ~= nil and action.button ~= "" then
@@ -1075,6 +1103,83 @@ local function processWorkerFrame()
 		return
 	end
 
+	if worker.stage == "home_zone_check" then
+		-- Read player tile position and decide whether correction is needed.
+		-- If position is unreadable, skip correction and resume walk_until.
+		local tile = worker.homeTile
+		local px, py = readPlayerTilePos(worker.gameId)
+		if px == nil then
+			debugLog("home_zone_check: position unreadable, skipping correction")
+			worker.stageWalkZoneCheckFrames = 300
+			worker.stage = "walk_until"
+			return
+		end
+		if px == tile.x and py == tile.y then
+			debugLog(
+				"frame=" .. tostring(emu:currentFrame()) ..
+				" home_zone_check: on home tile px=" .. tostring(px) .. " py=" .. tostring(py)
+			)
+			worker.stageWalkZoneCheckFrames = 300
+			worker.stage = "walk_until"
+			return
+		end
+		-- Not on home tile — determine correction direction (X before Y).
+		local corrDir
+		if px < tile.x then
+			corrDir = "Right"
+		elseif px > tile.x then
+			corrDir = "Left"
+		elseif py < tile.y then
+			corrDir = "Down"
+		else
+			corrDir = "Up"
+		end
+		-- Guard against runaway correction (e.g. home tile unreachable due to map geometry).
+		-- 300 frames ≈ 37 tiles at run speed.
+		if worker.stageCorrectionFramesTotal >= 300 then
+			failWorker(
+				"home_tile correction exceeded 300 frames without reaching tile " ..
+				"(home=" .. tostring(tile.x) .. "," .. tostring(tile.y) ..
+				" px=" .. tostring(px) .. " py=" .. tostring(py) .. ")"
+			)
+			return
+		end
+		debugLog(
+			"frame=" .. tostring(emu:currentFrame()) ..
+			" home_zone_check: correcting dir=" .. corrDir ..
+			" px=" .. tostring(px) .. " py=" .. tostring(py) ..
+			" totalCorrFrames=" .. tostring(worker.stageCorrectionFramesTotal)
+		)
+		worker.stage = "home_zone_correct"
+		worker.stageCorrectionDir = corrDir
+		worker.stageCorrectionTileFrames = 8  -- one tile at run speed (B held)
+		return
+	end
+
+	if worker.stage == "home_zone_correct" then
+		-- Walk one tile toward home zone at run speed. Check for a wild encounter each frame
+		-- (correction path may pass through grass — if a battle starts, process it normally).
+		if isCheckpointSatisfied("firered_in_wild_battle") then
+			debugLog(
+				"frame=" .. tostring(emu:currentFrame()) ..
+				" home_zone_correct: wild encounter triggered during correction — proceeding"
+			)
+			emu:setKeys(0)
+			finishActionRepeat()
+			return
+		end
+		local dirBit = BUTTON_BITS[worker.stageCorrectionDir] or 0
+		local bBit = BUTTON_BITS["B"]
+		emu:setKeys(dirBit | bBit)
+		worker.stageCorrectionTileFrames = worker.stageCorrectionTileFrames - 1
+		worker.stageCorrectionFramesTotal = worker.stageCorrectionFramesTotal + 1
+		if worker.stageCorrectionTileFrames <= 0 then
+			emu:setKeys(0)
+			worker.stage = "home_zone_check"
+		end
+		return
+	end
+
 	if worker.stage == "walk_until" then
 		-- Check encounter checkpoint before pressing keys so we exit cleanly the frame it fires.
 		if isCheckpointSatisfied(worker.stageCheckpoint) then
@@ -1094,6 +1199,18 @@ local function processWorkerFrame()
 				tostring(worker.actions[worker.actionIndex].durationFrames) .. " frames."
 			)
 			return
+		end
+		-- Periodic home_tile check: if no encounter for 300 frames and home_tile is configured,
+		-- interrupt and correct position before continuing.
+		if worker.homeTile then
+			worker.stageWalkZoneCheckFrames = worker.stageWalkZoneCheckFrames - 1
+			if worker.stageWalkZoneCheckFrames <= 0 then
+				debugLog("frame=" .. tostring(emu:currentFrame()) .. " walk_until: periodic home_zone_check")
+				emu:setKeys(0)
+				worker.stageCorrectionFramesTotal = 0
+				worker.stage = "home_zone_check"
+				return
+			end
 		end
 		-- Hold B + current alternating direction.
 		local walkAction = worker.actions[worker.actionIndex]

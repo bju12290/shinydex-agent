@@ -75,6 +75,32 @@ class PointerProbeClient:
                     f"Unexpected probe response line: {line!r}"
                 )
 
+    def read_pos(self, *, game_id: str) -> dict[str, Any]:
+        """Read the player's current tile coordinates via gSaveBlock1Ptr.
+
+        Returns a dict with keys:
+            game_id         str     game_id used for the lookup
+            save_block_ptr  int     IWRAM address of the gSaveBlock1Ptr slot
+            save_block_base int     resolved gSaveBlock1 address
+            x               int     player tile X on current map
+            y               int     player tile Y on current map
+        """
+        self._ensure_connected()
+        self._send_line(f"READ_POS\tgame_id={game_id}\n")
+        line = self._receive_line()
+        payload = self._parse_kv(line)
+        if payload.get("status") != "ok":
+            raise EmulatorCommandError(
+                f"READ_POS error: {payload.get('message', 'unknown error')}"
+            )
+        return {
+            "game_id":         payload.get("game_id", game_id),
+            "save_block_ptr":  int(payload["save_block_ptr"], 16),
+            "save_block_base": int(payload["save_block_base"], 16),
+            "x":               int(payload["x"]),
+            "y":               int(payload["y"]),
+        }
+
     def ping(self) -> None:
         self._ensure_connected()
         self._send_line("PING\n")

@@ -57,11 +57,20 @@ method:
       buttons: [Up, Down]
       checkpoint: firered_in_wild_battle
       duration_frames: 18000
-      tap_interval_frames: 20
+      tap_interval_frames: 17
   max_steps_per_attempt: 3600
   max_flee_attempts: 5
   heal_strategy: none
   heal_hp_threshold: 0.3
+  # home_tile: single tile the worker will walk back to if position drifts away from it.
+  # After each flee AND every 300 walk frames (~5s), the worker checks its position and
+  # corrects back to this exact tile (B held, run speed). If a wild encounter triggers
+  # during correction it is handled normally. Leave null to disable correction entirely.
+  # Find tile coords via mGBA's tile viewer or `shinydex probe-pos`.
+  home_tile: null
+  # home_tile:
+  #   x: 6    # tile X (column) on the current map
+  #   y: 33   # tile Y (row) on the current map
   capture_encounter_screenshot: true
   capture_shiny_screenshot: true
   debug_logging: false

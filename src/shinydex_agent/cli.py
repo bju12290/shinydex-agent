@@ -589,6 +589,47 @@ def probe_pointers(
         typer.echo(f"\nResults written to {output}")
 
 
+@app.command("probe-pos")
+def probe_pos(
+    config_path: Path = typer.Option(Path("agent.yaml"), "--config", help="Agent config (used for game_id and probe host/port)."),
+    probe_host: str = typer.Option("127.0.0.1", help="Pointer probe host."),
+    probe_port: int = typer.Option(PROBE_PORT, min=1, max=65535, help="Pointer probe port."),
+    connect_timeout_seconds: float = typer.Option(10.0, min=1.0, help="Seconds to wait for the probe."),
+    json_output: bool = typer.Option(False, "--json", help="Print result as JSON."),
+) -> None:
+    """Read the player's current tile coordinates to verify gSaveBlock1Ptr.
+
+    Requires the pointer probe to be loaded in mGBA (see probe-pointers --auto-restart).
+    Stand the player somewhere known, run this command, and confirm x/y match the
+    tile you expect.
+
+        shinydex probe-pos --config agent.yaml
+    """
+    try:
+        config = load_config(config_path)
+    except Exception as exc:
+        typer.echo(f"Failed to load config {config_path}: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    client = PointerProbeClient(host=probe_host, port=probe_port, timeout_seconds=connect_timeout_seconds)
+    try:
+        pos = client.read_pos(game_id=config.project.game_id)
+    except Exception as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1)
+    finally:
+        client.close()
+
+    if json_output:
+        typer.echo(json.dumps(pos, indent=2))
+        return
+
+    typer.echo(f"game_id:         {pos['game_id']}")
+    typer.echo(f"save_block_ptr:  0x{pos['save_block_ptr']:08X}")
+    typer.echo(f"save_block_base: 0x{pos['save_block_base']:08X}")
+    typer.echo(f"player tile:     x={pos['x']}  y={pos['y']}")
+
+
 @app.command()
 def report(
     run_id: str = typer.Argument(..., help="Run ID to re-render the report for."),

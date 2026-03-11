@@ -79,6 +79,9 @@ local RUNTIME_PROFILES = {
         taskSize   = 40,
         -- gBattleMainFunc: discovered via pointer_probe.lua IWRAM scan (2026-03-07).
         gBattleMainFuncAddr = 0x03004F84,
+        -- gSaveBlock1Ptr: IWRAM pointer to gSaveBlock1. pos.x (u16) at +0, pos.y (u16) at +2.
+        -- Verified 0x03005008 via probe-pos (2026-03-10).
+        gSaveBlock1Ptr = 0x03005008,
     },
 }
 
@@ -791,6 +794,35 @@ local function receiveCommand()
                         end
                     elseif command == "PING" then
                         sendResult({ "status=ok", "message=pong" })
+                    elseif command == "READ_POS" then
+                        -- Read player tile coords via gSaveBlock1Ptr for the given game_id.
+                        -- Returns: RESULT status=ok game_id=X save_block_ptr=0xHEX save_block_base=0xHEX x=N y=N
+                        -- Returns: RESULT status=error message=... on failure (unknown game, null pointer).
+                        local gameId = payload.game_id or "pokemon_firered_us"
+                        local profile = RUNTIME_PROFILES[gameId]
+                        if profile == nil or profile.gSaveBlock1Ptr == nil then
+                            sendError("No gSaveBlock1Ptr defined for game_id=" .. tostring(gameId))
+                        else
+                            local ptrAddr = profile.gSaveBlock1Ptr
+                            local base = emu:read32(ptrAddr)
+                            if base == 0 then
+                                sendError(
+                                    "gSaveBlock1Ptr at " .. fmtHex(ptrAddr) ..
+                                    " resolved to null — wrong address or not in overworld"
+                                )
+                            else
+                                local x = emu:read16(base + 0)
+                                local y = emu:read16(base + 2)
+                                sendResult({
+                                    "status=ok",
+                                    "game_id=" .. gameId,
+                                    "save_block_ptr=" .. fmtHex(ptrAddr),
+                                    "save_block_base=" .. fmtHex(base),
+                                    "x=" .. tostring(x),
+                                    "y=" .. tostring(y),
+                                })
+                            end
+                        end
                     else
                         sendError("Unknown command: " .. tostring(command))
                     end
