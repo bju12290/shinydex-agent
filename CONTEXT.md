@@ -14,20 +14,7 @@
 
 Ordered by dependency. Each item unblocks the next.
 
-### 1. Flee-and-continue loop *(unblocks everything below)*
-Replace hard savestate reload with in-battle flee. Full design is in the section below.
-This is the last piece needed to make `random_encounter` a legitimate hunting loop with
-real RNG variance. Without it, every attempt meets the same Pokemon.
-
-### 2. Shiny catch sequence *(Milestone 3 completion)*
-When a shiny is detected, the runner currently stops and reports — it does not catch.
-Add an optional `catch_on_shiny: true` config flag that drives a ball-throw sequence
-in Lua after the shiny flag fires. Ball selection (first usable ball in bag) and
-catch confirmation belong in Lua; Python just checks the post-catch party snapshot.
-This makes the loop self-completing: find shiny → catch → save → report.
-**Prerequisite:** flee loop (so we understand the battle action menu navigation already).
-
-### 3. Party/inventory maintenance *(Milestone 3 completion)*
+### 1. Party/inventory maintenance *(Milestone 3 completion)*
 For long RE runs, the player's Pokemon will take chip damage from turns where flee fails.
 Add a `heal_strategy: pokemon_center` path: after a flee attempt exhausts `max_flee_attempts`
 and falls back to a loadstate, or when HP drops below `heal_hp_threshold`, navigate to the
@@ -127,7 +114,37 @@ before any LLM wiring, so the tool surface is stable before the agent layer is a
 
 ## Open Issues (carry forward until resolved)
 - worktrees/claude venv not set up with uv (user noted); tests run against main repo venv
+- Bag pocket offset `LAST_USED_BAG_POCKET_OFFSET = 0x05C8` is community-sourced, unverified.
+  Currently harmless because the in-battle bag always opens to the PokeBalls pocket after first throw;
+  pocket nav is skipped on retry. Verify before enabling first-open pocket navigation from non-PokeBalls state.
+- Cheat-modified saves can corrupt bag pocket memory (encrypted qty XOR with inflated raw values).
+  The catch sequence may misbehave on saves with cheated items. Document in agent.yaml comment.
 
+
+## 2026-03-11 (shiny catch sequence — Milestone 3 complete)
+
+**Status:** Catch sequence implemented and live-tested in `worktrees/claude`. Milestone 3 done.
+
+**Just finished:**
+- `config/models.py`: Added `CatchConfig` (preferred_balls, max_throw_attempts); optional `catch` field on `RandomEncounterConfig`. `catch=None` preserves existing shiny→stop behavior.
+- `methods/random_encounter_lua.py`: Added `BALL_NAME_TO_ITEM_ID` (Gen 3 IDs verified: Master=1, Ultra=2, Great=3, Poke=4). Request includes `catch_enabled`, `catch_max_throw_attempts`, `catch_preferred_balls` when configured. Response parses optional `caught`, `catch_throws`, `catch_ball_id` fields.
+- `methods/random_encounter.py`: `EncounterAttemptResult` gains `caught/catch_throws/catch_ball_id`. `run()` emits `shiny_caught` / `shiny_catch_failed` timeline event when catch is configured.
+- `random_encounter_worker.lua`: Full catch stage machine. Key verified findings:
+  - `POKEBALLS_POCKET_OFFSET = 0x0430` (confirmed via mGBA console scan, two saves)
+  - Gen 3 item IDs: Master=1, Ultra=2, Great=3, Poke=4 (was reversed in initial impl)
+  - Item quantities are XOR-encrypted with security key; empty slots detected via `itemId == 0` (not `quantity == 0`)
+  - In-battle bag cursor starts at Cancel (bottom); navigate Up to reach balls
+  - After threw a ball, bag action-menu cursor stays on BAG, pocket stays on PokeBalls, item cursor stays on last-thrown ball — no nav needed on retry
+  - Yes/No use-confirmation screen appears after selecting a ball; requires second A press
+  - Successful catch sets `persistentState.canSkipLoadstate = true` (same as flee)
+- `agent.yaml`: Added `catch:` block with `preferred_balls` and `max_throw_attempts`.
+- `tests/test_catch_sequence.py`: 16 new tests (model validation, request encoding, response parsing).
+- `CATCH_ALL_ENCOUNTERS` test flag at top of Lua worker for non-shiny catch testing.
+- 95 tests passing.
+
+**Architecture note:** Weaken-before-catch sequence slots between `catch_menu_buffer` and `catch_nav_to_bag`. The bag throw chain is independent and can be entered from any prior sequence.
+
+---
 
 ## 2026-03-08 (CT-7 init preset flag)
 

@@ -33,7 +33,7 @@ emulator:
   adapter: mgba_http
   base_url: http://127.0.0.1:5000
   rom_path: null
-  state_path: ./states/gen3/firered/first_route_tall_grass.ss0               # set to your grass-edge savestate path
+  state_path: ../../states/gen3/firered/first_route_tall_grass.ss0               # set to your grass-edge savestate path
   lua_worker_host: 127.0.0.1
   lua_worker_port: 8765
   random_encounter_lua_worker_port: 8766
@@ -41,7 +41,7 @@ emulator:
 
 method:
   kind: random_encounter
-  state_path: ./states/gen3/firered/first_route_tall_grass.ss0               # overrides emulator.state_path if set
+  state_path: ../../states/gen3/firered/first_route_tall_grass.ss0               # overrides emulator.state_path if set
   party_slot: 1
   target_label: null             # set to the species you are hunting, e.g. Ekans
   route_actions:
@@ -60,6 +60,12 @@ method:
   home_tile:
     x: 6
     y: 33
+  catch:
+    preferred_balls:
+      - Great Ball
+      - Ultra Ball
+      - Poke Ball
+    max_throw_attempts: 10
   capture_encounter_screenshot: true
   capture_shiny_screenshot: true
   debug_logging: false
