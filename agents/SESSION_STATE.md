@@ -4,14 +4,14 @@
 Local automation runner for emulator-driven Pokemon shiny hunting (Gen 3 / mGBA-first). Python orchestrates run lifecycle, artifacts, and storage. Lua workers own all emulator input sequences and per-attempt timing. The two layers communicate over TCP sockets.
 
 ## Current Goal
-Random encounter hunting stable and merged. No open problems. Next milestone: shiny catch sequence (Milestone 3 completion).
+Milestone 3 complete. Shiny catch sequence implemented and merged. Next: replace savestate error recovery with soft reset error recovery and make maintenance/healing logic a simple soft reset. Additionally fix the ball bag memory pointer bug by soft-resetting after a successful catch.
 
 ## Current Architecture
 
-- `scripts/mgba/random_encounter_worker.lua` — flee-and-continue loop. `walk_until` holds B + alternates two directions until `firered_in_wild_battle` fires. Includes `home_zone_check` / `home_zone_correct` stages for autonomous drift correction.
-- `src/shinydex_agent/config/models.py` — `RandomEncounterConfig`: `route_actions`, `max_flee_attempts`, `home_tile`, `tap_interval_frames`. `HomeTileConfig(x, y)`.
-- `presets/gen3/firered_random_encounter.yaml` — live preset; set `home_tile` to a grass tile for drift correction.
-- `src/shinydex_agent/methods/random_encounter_lua.py` — TCP client; encodes `route_actions` and `home_tile_x`/`home_tile_y` into the ATTEMPT command.
+- `scripts/mgba/random_encounter_worker.lua` — flee-and-continue loop + full catch stage machine. `walk_until` holds B + alternates two directions until `firered_in_wild_battle` fires. `home_zone_check`/`home_zone_correct` for drift correction. Catch stages: `catch_text_wait → catch_text_buffer → catch_text_dismiss → catch_menu_wait → catch_menu_buffer → catch_nav_to_bag → catch_nav_to_bag_gap → catch_open_bag → catch_bag_open_wait → catch_pocket_nav → catch_slot_nav → catch_select_ball → catch_confirm_buffer → catch_confirm_yes → catch_throw_wait → catch_throw_buffer → catch_throw_dismiss → catch_post_dismiss_wait → catch_overworld_settle` (or `catch_dismiss_caught_flow` / `catch_broke_free → catch_retry_menu_buffer → catch_open_bag`). `CATCH_ALL_ENCOUNTERS` test flag at top of file.
+- `src/shinydex_agent/config/models.py` — `CatchConfig(preferred_balls, max_throw_attempts)`; `RandomEncounterConfig.catch: Optional[CatchConfig]`. `HomeTileConfig(x, y)`.
+- `src/shinydex_agent/methods/random_encounter_lua.py` — TCP client; encodes catch fields (`catch_enabled`, `catch_max_throw_attempts`, `catch_preferred_balls` as comma-separated Gen 3 item IDs). `BALL_NAME_TO_ITEM_ID` dict.
+- `src/shinydex_agent/methods/random_encounter.py` — `EncounterAttemptResult` has `caught`, `catch_throws`, `catch_ball_id`. Emits `shiny_caught`/`shiny_catch_failed` timeline events.
 - `scripts/dev/pointer_probe.lua` — probe server; `READ_POS` command reads gSaveBlock1.pos via IWRAM pointer for tile coord verification.
 - `src/shinydex_agent/methods/pointer_probe_client.py` — `read_pos()` method for the above.
 
@@ -35,35 +35,7 @@ None.
 - `shinydex init --preset` and `--list-presets` flags shipped (CT-7).
 
 ## Next Step
-Shiny catch sequence (Milestone 3). When `is_shiny=true` is returned by the Lua worker, the agent needs to execute a catch sequence rather than flee.
-
-Solution: Memory-read the Poke Balls pocket
-
-  We already have gSaveBlock1Ptr working and read RAM routinely (HP, position,
-  species). The Poke Balls pocket is a fixed-offset array of {item_id: u16,
-  quantity: u16} structs inside gSaveBlock1. We read the pocket, scan for the
-  first preferred ball with quantity > 0, get its slot index, navigate by that
-  count of Down presses + A. Navigation is then 100% deterministic.
-
-  Config would be something like:
-  catch:
-    preferred_balls: [Ultra Ball, Great Ball, Poke Ball]
-    max_attempts: 10
-
-  Fits perfectly with the existing pattern. The LLM sets preferred_balls at
-  hunt-start and never touches it again.
-
-Sequence:
-  1. Worker returns is_shiny=true → Python tells Lua to run catch sequence instead
-   of flee
-  2. Lua: open BAG → navigate to Poke Balls tab → read pocket from RAM → find
-  first preferred ball → throw
-  3. Wait for catch result checkpoint (success / broke free / ran)
-  4. Loop on broke free; fail gracefully if out of preferred balls
-  5. On success: dismiss nickname prompt (no nickname for now), return caught
-  result to Python
-  6. Python stops the run, saves the result, screenshots
-
-  The only new infrastructure needed is: the bag pocket memory layout + item IDs
-  for FireRed, which we can discover the same way we found gBattleMainFunc
-  (pointer probe or memory watch).
+- Replace savestate error recovery with soft reset error recovery
+- No healing strategy for random encounter hunting is needed. Just soft reset if the pokemon gets below HP threshold. If the pokemon is shiny the agent should not soft reset if it hits the HP threshold.
+- Fix bug: bag pointer location is saved after each battle. First battle + catch sequence runs fine. Following sequences start from the preferred ball and mess up ball selection. This is not super problematic, we will rarely be catching Pokemon (outside of early game, 1/8192. Won't happen often). All we need to do is save and soft-reset after a catch, as this should reset the bags pointer in memory.
+  - Prerequesite: A save helper. The LLM will need this later, we'll need this again in the future. Saves will not be consistently timed based on save size so the logic might get a bit complex.

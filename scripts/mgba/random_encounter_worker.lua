@@ -26,7 +26,7 @@
 -- CATCH_ALL_ENCOUNTERS: when true, the catch sequence runs on every encounter
 -- (not just shinies). Lets you test the full bag-navigation + throw flow without
 -- needing a shiny. Requires catch_enabled to be sent by Python (i.e. catch: in agent.yaml).
-local CATCH_ALL_ENCOUNTERS = false
+local CATCH_ALL_ENCOUNTERS = true
 -- ---------------------------------------------------------------------------
 
 local _src = debug.getinfo(1, "S").source:gsub("^@", "")
