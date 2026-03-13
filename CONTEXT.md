@@ -27,7 +27,7 @@ already reach on their save file. Rule-based: rank uncaught obtainable shinies b
 rate, rarity, or user-defined priority. Write a `shinydex plan` CLI command that prints the
 recommended next target and the preset to use. LLM is optional and additive later.
 **Scope boundary:** assumes user supplies a save where targets are already accessible.
-The planner does NOT unlock new areas or progress the story — that is step 6+.
+The planner does NOT unlock new areas or progress the story — that is step 3+.
 **Prerequisite:** shinydex tracking (needs the caught/obtainable data to reason over).
 
 ### 3+. Game progression agent *(Milestone 5 — major scope expansion)*
