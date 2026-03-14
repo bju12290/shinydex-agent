@@ -411,15 +411,20 @@ local function expandActions(rawActions, jitterFrames, softResetIncludesMenuSequ
 			appendAction(actions, "reset", "", {}, 1, 1)
 			if softResetIncludesMenuSequence then
 				if gameId == "pokemon_firered_us" then
-					appendFireRedMenuSequence(actions)
+					-- jitterFrames is passed so appendFireRedMenuSequence inserts independent
+					-- random waits before each tap group. math.random must be seeded before
+					-- this call (see initializeWorker) so each stage and each attempt uses a
+					-- distinct value instead of collapsing to ~tap_interval unique seed frames.
+					appendFireRedMenuSequence(actions, jitterFrames)
 				else
 					raiseError(
 						"soft_reset action with menu sequence is currently implemented only for pokemon_firered_us."
 					)
 				end
-			end
-			if jitterFrames > 0 then
-				appendAction(actions, "wait", "", {}, jitterFrames, 1)
+			else
+				if jitterFrames > 0 then
+					appendAction(actions, "wait", "", {}, jitterFrames, 1)
+				end
 			end
 		else
 			if action.kind == "wait_until" then
@@ -693,6 +698,15 @@ local function initializeWorker(payload)
 		raiseError(
 			"soft_reset action with menu sequence is currently implemented only for pokemon_firered_us."
 		)
+	end
+	-- Seed math.random from the current frame (pre-reset) combined with the attempt
+	-- number. The frame counter is not reset until emu:reset() fires later in the
+	-- action sequence, so emu:currentFrame() here reflects accumulated wall-clock
+	-- variation (Python RTT, processing time) and differs between attempts. This
+	-- ensures appendFireRedMenuSequence's per-stage math.random(0, jitterFrames)
+	-- calls produce independent values across attempts and across stages.
+	if jitterFrames > 0 then
+		math.randomseed(emu:currentFrame() + (tonumber(payload.attempt) or 0) * 31337)
 	end
 	local rawActions = parseActions(payload.actions or "")
 	local actions = expandActions(
@@ -976,7 +990,7 @@ local function processWorkerFrame()
 			)
 			worker.stage = "tap_until_tap"
 			worker.stageTapIntervalFrames = 2
-			worker.stageNextTapFrame = currentFrame + worker.actions[worker.actionIndex].tapIntervalFrames
+			worker.stageNextTapFrame = currentFrame + worker.actions[worker.actionIndex].tapIntervalFrames + math.random(0, worker.jitterFrames)
 		end
 		return
 	end
@@ -1049,7 +1063,7 @@ local function processWorkerFrame()
 			worker.stage = "party_tap"
 			worker.stageFramesRemaining = 2
 			worker.stageMask = BUTTON_BITS.A
-			worker.nextPartyTapFrame = currentFrame + worker.partyReadyTapIntervalFrames
+			worker.nextPartyTapFrame = currentFrame + worker.partyReadyTapIntervalFrames + math.random(0, worker.jitterFrames)
 		end
 	end
 end
