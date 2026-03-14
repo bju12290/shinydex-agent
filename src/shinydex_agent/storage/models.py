@@ -28,6 +28,23 @@ class RunRecord:
 
 
 @dataclass(slots=True)
+class ShinydexEntry:
+    id: int | None
+    game_id: str
+    species_id: int
+    pokemon_name: str
+    hunting_method: str
+    encounter_rate: float
+    priority: int
+    preset_name: str
+    config_override: str | None  # JSON blob or None
+    location: str | None  # named hunt location, e.g. "route_1" — for future planner use
+    caught: bool
+    caught_run_id: str | None
+    caught_at: str | None
+
+
+@dataclass(slots=True)
 class AttemptRecord:
     run_id: str
     attempt: int

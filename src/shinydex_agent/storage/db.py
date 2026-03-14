@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
-from shinydex_agent.storage.models import AttemptRecord, RunRecord
+from shinydex_agent.storage.models import AttemptRecord, RunRecord, ShinydexEntry
 
 
 def _ensure_column(connection: sqlite3.Connection, table: str, column: str, definition: str) -> None:
@@ -76,6 +76,26 @@ def initialize_db(path: Path) -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_attempts_run_id_pid
             ON attempts (run_id, pid)
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS shinydex (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id TEXT NOT NULL,
+                species_id INTEGER NOT NULL,
+                pokemon_name TEXT NOT NULL,
+                hunting_method TEXT NOT NULL,
+                encounter_rate REAL NOT NULL DEFAULT 0.0,
+                priority INTEGER NOT NULL DEFAULT 100,
+                preset_name TEXT NOT NULL,
+                config_override TEXT,
+                location TEXT,
+                caught INTEGER NOT NULL DEFAULT 0,
+                caught_run_id TEXT REFERENCES runs(run_id),
+                caught_at TEXT,
+                UNIQUE(game_id, species_id)
+            )
             """
         )
         connection.commit()
@@ -394,5 +414,176 @@ def get_stats(path: Path, *, run_id: str | None = None) -> dict[str, Any]:
                     "report_path": run_details["report_path"],
                 }
         return stats
+    finally:
+        connection.close()
+
+
+def _row_to_shinydex_entry(row: sqlite3.Row) -> ShinydexEntry:
+    return ShinydexEntry(
+        id=row["id"],
+        game_id=row["game_id"],
+        species_id=row["species_id"],
+        pokemon_name=row["pokemon_name"],
+        hunting_method=row["hunting_method"],
+        encounter_rate=row["encounter_rate"],
+        priority=row["priority"],
+        preset_name=row["preset_name"],
+        config_override=row["config_override"],
+        location=row["location"],
+        caught=bool(row["caught"]),
+        caught_run_id=row["caught_run_id"],
+        caught_at=row["caught_at"],
+    )
+
+
+def seed_shinydex(path: Path, entries: list[ShinydexEntry]) -> None:
+    """Seed the shinydex table from a list of entries.
+
+    Uses INSERT OR IGNORE so caught status is never overwritten on re-seed.
+    Non-caught fields (preset_name, config_override, priority, encounter_rate)
+    are updated for rows that have not yet been caught.
+    """
+    initialize_db(path)
+    connection = sqlite3.connect(path)
+    try:
+        for entry in entries:
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO shinydex (
+                    game_id, species_id, pokemon_name, hunting_method,
+                    encounter_rate, priority, preset_name, config_override,
+                    location, caught, caught_run_id, caught_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL)
+                """,
+                (
+                    entry.game_id,
+                    entry.species_id,
+                    entry.pokemon_name,
+                    entry.hunting_method,
+                    entry.encounter_rate,
+                    entry.priority,
+                    entry.preset_name,
+                    entry.config_override,
+                    entry.location,
+                ),
+            )
+            # Update mutable fields for uncaught rows (allows re-seeding with revised config).
+            connection.execute(
+                """
+                UPDATE shinydex
+                SET pokemon_name = ?, hunting_method = ?, encounter_rate = ?,
+                    priority = ?, preset_name = ?, config_override = ?, location = ?
+                WHERE game_id = ? AND species_id = ? AND caught = 0
+                """,
+                (
+                    entry.pokemon_name,
+                    entry.hunting_method,
+                    entry.encounter_rate,
+                    entry.priority,
+                    entry.preset_name,
+                    entry.config_override,
+                    entry.location,
+                    entry.game_id,
+                    entry.species_id,
+                ),
+            )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def mark_caught(
+    path: Path,
+    *,
+    game_id: str,
+    species_id: int,
+    run_id: str,
+    caught_at: str,
+) -> None:
+    """Mark a species as caught in the shinydex."""
+    initialize_db(path)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(
+            """
+            UPDATE shinydex
+            SET caught = 1, caught_run_id = ?, caught_at = ?
+            WHERE game_id = ? AND species_id = ?
+            """,
+            (run_id, caught_at, game_id, species_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def get_next_target(path: Path, game_id: str) -> ShinydexEntry | None:
+    """Return the highest-priority uncaught species for the given game, or None."""
+    if not path.exists():
+        return None
+    initialize_db(path)
+    connection = _connect(path)
+    try:
+        row = connection.execute(
+            """
+            SELECT * FROM shinydex
+            WHERE game_id = ? AND caught = 0
+            ORDER BY priority ASC, encounter_rate DESC
+            LIMIT 1
+            """,
+            (game_id,),
+        ).fetchone()
+        return _row_to_shinydex_entry(row) if row else None
+    finally:
+        connection.close()
+
+
+def list_dex(
+    path: Path,
+    game_id: str,
+    *,
+    caught: bool | None = None,
+) -> list[ShinydexEntry]:
+    """List shinydex entries for a game, optionally filtered by caught status."""
+    if not path.exists():
+        return []
+    initialize_db(path)
+    connection = _connect(path)
+    try:
+        if caught is None:
+            rows = connection.execute(
+                "SELECT * FROM shinydex WHERE game_id = ? ORDER BY priority ASC",
+                (game_id,),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM shinydex WHERE game_id = ? AND caught = ? ORDER BY priority ASC",
+                (game_id, int(caught)),
+            ).fetchall()
+        return [_row_to_shinydex_entry(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def get_dex_stats(path: Path, game_id: str) -> dict[str, Any]:
+    """Return caught/total counts for a game's shinydex."""
+    if not path.exists():
+        return {"total": 0, "caught": 0, "remaining": 0}
+    initialize_db(path)
+    connection = _connect(path)
+    try:
+        row = connection.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(caught), 0) AS caught_count
+            FROM shinydex
+            WHERE game_id = ?
+            """,
+            (game_id,),
+        ).fetchone()
+        total = row["total"]
+        caught_count = row["caught_count"]
+        return {"total": total, "caught": caught_count, "remaining": total - caught_count}
     finally:
         connection.close()

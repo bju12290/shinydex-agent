@@ -14,23 +14,7 @@
 
 Ordered by dependency. Each item unblocks the next.
 
-### 1. Shinydex tracking *(Milestone 4 start)*
-Persist which shinies have been caught to a `shinydex.db` or table in `runs.db`.
-Track the obtainable shiny set per `game_id` (hardcoded list per ROM version — not AI).
-Add `shinydex status` CLI command: shows caught vs obtainable count, last caught, next target.
-This is the data foundation for the planner.
-**Prerequisite:** catch sequence (need a reliable "caught" signal to record).
-
-### 2. Rule-based planner *(Milestone 4 — accessible-pool scope only)*
-After a shiny is caught, the planner selects the next target from the pool the user can
-already reach on their save file. Rule-based: rank uncaught obtainable shinies by encounter
-rate, rarity, or user-defined priority. Write a `shinydex plan` CLI command that prints the
-recommended next target and the preset to use. LLM is optional and additive later.
-**Scope boundary:** assumes user supplies a save where targets are already accessible.
-The planner does NOT unlock new areas or progress the story — that is step 6+.
-**Prerequisite:** shinydex tracking (needs the caught/obtainable data to reason over).
-
-### 3+. Game progression agent *(Milestone 5 — major scope expansion)*
+### 1+. Game progression agent *(Milestone 5 — major scope expansion)*
 To hunt from a fresh save or reach late-game targets, the agent needs to actually play the
 game. This is a fundamentally different problem from hunting and represents roughly as much
 work as steps 1–5 combined.

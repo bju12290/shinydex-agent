@@ -28,7 +28,7 @@ emulator:
   adapter: mgba_http
   base_url: http://127.0.0.1:5000
   rom_path: null
-  state_path: null               # set to your savestate path, e.g. states/before_starter.ss1
+  state_path: ../../states/gen3/firered/starter_before_pick_#1.ss2 # set to your savestate path, e.g. states/before_starter.ss1
   lua_worker_host: 127.0.0.1
   lua_worker_port: 8765
   lua_worker_timeout_seconds: 30.0
@@ -37,7 +37,7 @@ method:
   kind: soft_reset_starter
   execution_backend: lua_socket
   soft_reset_includes_menu_sequence: true
-  state_path: null               # overrides emulator.state_path if set
+  state_path: ../../states/gen3/firered/starter_before_pick_#1.ss2 # overrides emulator.state_path if set
   party_slot: 1
   target_label: Bulbasaur        # change to the starter you are hunting
   actions:
@@ -45,7 +45,7 @@ method:
     repeat: 1
   jitter_frames_min: 0
   jitter_frames_max: 30
-  auto_advance_until_party: false
+  auto_advance_until_party: true
   party_ready_tap_interval_frames: 8
   party_ready_timeout_frames: 600
   capture_first_attempt: true
@@ -54,12 +54,12 @@ method:
 
 storage:
   root: runs
-  db: runs/runs.db
+  db: runs/shinydex_agent.db
 
 policy:
   stop_on_shiny: true
   attempt_limit: null            # set to a number or use runtime_limit_hours
-  runtime_limit_hours: 12.0      # stop after 12 hours; requires at least one stop condition
+  runtime_limit_hours: 72.0      # stop after 12 hours; requires at least one stop condition
   attempt_failure_recovery_limit: 3
   progress_stall_timeout_seconds: 300.0
   high_level_recovery_limit: 3

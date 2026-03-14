@@ -31,7 +31,7 @@ class StorageConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     root: Path = Path("runs")
-    db: Path = Path("runs/runs.db")
+    db: Path = Path("runs/shinydex_agent.db")
 
 
 class PolicyConfig(BaseModel):
