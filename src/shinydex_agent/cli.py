@@ -4,6 +4,7 @@ import json
 import logging
 import platform
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import List, Optional
@@ -12,6 +13,7 @@ import typer
 
 from shinydex_agent.config.defaults import build_default_config, render_default_config_yaml
 from shinydex_agent.config.load import load_config
+from shinydex_agent.config.merge import merge_config_override
 from shinydex_agent.config.models import AgentConfig
 from shinydex_agent.core.orchestrator import Orchestrator
 from shinydex_agent.core.reporting import render_compare_report, render_run_report, write_probe_report
@@ -22,7 +24,8 @@ from shinydex_agent.emulator.errors import EmulatorError
 from shinydex_agent.emulator.mgba_http import MgbaHttpAdapter
 from shinydex_agent.methods.pointer_probe_client import PointerProbeClient, PROBE_PORT
 from shinydex_agent.methods.soft_reset_starter_lua import SoftResetStarterLuaClient
-from shinydex_agent.storage.db import get_stats, list_runs
+from shinydex_agent.storage.db import get_dex_stats, get_next_target, get_stats, list_runs, seed_shinydex
+from shinydex_agent.storage.models import ShinydexEntry
 from shinydex_agent.utils.time import utc_now
 
 app = typer.Typer(help="CLI entrypoint for local shiny hunting automation.")
@@ -78,6 +81,8 @@ def _print_status_snapshot(snapshot: dict, *, json_output: bool) -> None:
     typer.echo(f"Attempt rate per minute: {snapshot['attempt_rate_per_min']}")
     if snapshot.get("recoveries_total") is not None:
         typer.echo(f"Recoveries: {snapshot['recoveries_total']}")
+    if snapshot.get("duplicate_pid_count") is not None:
+        typer.echo(f"Duplicate PIDs: {snapshot['duplicate_pid_count']} / {snapshot.get('distinct_pid_count', 0) + snapshot['duplicate_pid_count']} ({snapshot['duplicate_pid_rate']:.1%})")
     typer.echo(f"Runtime seconds: {snapshot['runtime_seconds']}")
     typer.echo(f"Shiny found: {snapshot['shiny_found']}")
     typer.echo(f"Last state: {snapshot['last_state']}")
@@ -129,14 +134,14 @@ _METHOD_LUA_WORKER_SCRIPT: dict[str, str] = {
 def _derive_dev_restart_from_config(config: AgentConfig) -> tuple[list[Path], int]:
     """Return (lua_script_paths, lua_worker_port) derived from an AgentConfig.
 
-    The mGBA-http connector (mGBASocketServer.lua) is always the first script.
-    The method-specific worker is appended after it.
+    Always loads all three workers so both methods are reachable on their
+    respective ports regardless of which method the config specifies.
     """
-    connector = _MGBA_SCRIPTS_DIR / "mGBASocketServer.lua"
-    worker_filename = _METHOD_LUA_WORKER_SCRIPT.get(config.method.kind)
-    lua_scripts: list[Path] = [connector]
-    if worker_filename:
-        lua_scripts.append(_MGBA_SCRIPTS_DIR / worker_filename)
+    lua_scripts: list[Path] = [
+        _MGBA_SCRIPTS_DIR / "mGBASocketServer.lua",
+        _MGBA_SCRIPTS_DIR / "soft_reset_starter_worker.lua",
+        _MGBA_SCRIPTS_DIR / "random_encounter_worker.lua",
+    ]
 
     if config.method.kind == "random_encounter":
         port = config.emulator.random_encounter_lua_worker_port
@@ -182,6 +187,27 @@ def _build_dev_restart_command(
     if not verify_ready:
         command.append("-NoVerifyReady")
     return command
+
+
+def _restart_mgba(config: AgentConfig) -> None:
+    """Restart mGBA with all Lua workers. Windows-only (no-op on other platforms)."""
+    if sys.platform != "win32":
+        return
+    lua_scripts, port = _derive_dev_restart_from_config(config)
+    cmd = _build_dev_restart_command(
+        script_path=DEV_RESTART_SCRIPT,
+        rom_path=None,
+        state_path=None,
+        lua_script_paths=lua_scripts,
+        base_url=None,
+        lua_worker_host=None,
+        lua_worker_port=port,
+        ready_timeout_seconds=None,
+        verify_ready=True,
+    )
+    result = subprocess.run(cmd, capture_output=False)
+    if result.returncode != 0:
+        typer.echo(f"[warn] mGBA restart exited with code {result.returncode}", err=True)
 
 
 @app.command()
@@ -713,6 +739,7 @@ def run(
         help="Override policy.attempt_limit for this run.",
     ),
     json_output: bool = typer.Option(False, "--json", help="Print the run summary as JSON."),
+    no_restart: bool = typer.Option(False, "--no-restart", help="Skip mGBA restart before running."),
 ) -> None:
     """Run one configured hunt."""
 
@@ -722,6 +749,8 @@ def run(
             config.policy.attempt_limit = attempt_limit
         if config.method.debug_logging:
             logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+        if not no_restart:
+            _restart_mgba(config)
         result = Orchestrator(config=config).run()
     except KeyboardInterrupt:
         raise typer.Exit(code=130)
@@ -757,7 +786,7 @@ def run(
 
 @app.command()
 def list(
-    db_path: Path = typer.Option(Path("runs/runs.db"), help="Path to the run database."),
+    db_path: Path = typer.Option(Path("runs/shinydex_agent.db"), help="Path to the run database."),
     limit: int = typer.Option(20, min=1, help="Maximum number of runs to show."),
     json_output: bool = typer.Option(False, "--json", help="Print runs as JSON."),
 ) -> None:
@@ -829,7 +858,7 @@ def list(
 @app.command()
 def status(
     workspace: Path = typer.Option(Path("runs"), help="Path to the runs workspace root."),
-    db_path: Path = typer.Option(Path("runs/runs.db"), help="Path to the run database."),
+    db_path: Path = typer.Option(Path("runs/shinydex_agent.db"), help="Path to the run database."),
     watch: bool = typer.Option(False, "--watch", help="Refresh status output continuously."),
     interval_seconds: float = typer.Option(
         2.0,
@@ -862,7 +891,7 @@ def status(
 
 @app.command()
 def stats(
-    db_path: Path = typer.Option(Path("runs/runs.db"), help="Path to the run database."),
+    db_path: Path = typer.Option(Path("runs/shinydex_agent.db"), help="Path to the run database."),
     run_id: Optional[str] = typer.Option(None, help="Optional run ID for run-specific stats."),
     json_output: bool = typer.Option(False, "--json", help="Print stats as JSON."),
 ) -> None:
@@ -909,6 +938,167 @@ def stats(
     typer.echo(f"Jitter min: {summary['jitter_frames_min']}")
     typer.echo(f"Jitter max: {summary['jitter_frames_max']}")
     typer.echo(f"Jitter avg: {summary['jitter_frames_avg']}")
+
+
+@app.command("init-dex")
+def init_dex(
+    config: Path = typer.Option(Path("agent.yaml"), help="Path to the agent config."),
+    db_path: Path = typer.Option(Path("runs/shinydex_agent.db"), help="Path to the database."),
+    data_dir: Path = typer.Option(Path("data/obtainable"), help="Directory containing seed YAML files."),
+) -> None:
+    """Seed the shinydex catalog from data/obtainable/<game_id>.yaml."""
+    import yaml
+
+    cfg = load_config(config)
+    game_id = cfg.project.game_id
+    seed_path = data_dir / f"{game_id}.yaml"
+    if not seed_path.exists():
+        typer.echo(f"Seed file not found: {seed_path}", err=True)
+        raise typer.Exit(code=1)
+
+    payload = yaml.safe_load(seed_path.read_text(encoding="utf-8")) or {}
+    raw_entries = payload.get("entries", [])
+    entries: list[ShinydexEntry] = []
+    for e in raw_entries:
+        override = e.get("config_override")
+        entries.append(
+            ShinydexEntry(
+                id=None,
+                game_id=game_id,
+                species_id=e["species_id"],
+                pokemon_name=e["pokemon_name"],
+                hunting_method=e["hunting_method"],
+                encounter_rate=float(e.get("encounter_rate", 0.0)),
+                priority=int(e.get("priority", 100)),
+                preset_name=e["preset_name"],
+                config_override=json.dumps(override) if override else None,
+                location=e.get("location") or None,
+                caught=False,
+                caught_run_id=None,
+                caught_at=None,
+            )
+        )
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    seed_shinydex(db_path, entries)
+    typer.echo(f"Seeded {len(entries)} entries for {game_id}.")
+
+
+@app.command("dex-status")
+def dex_status(
+    config: Path = typer.Option(Path("agent.yaml"), help="Path to the agent config."),
+    db_path: Path = typer.Option(Path("runs/shinydex_agent.db"), help="Path to the database."),
+    json_output: bool = typer.Option(False, "--json", help="Print as JSON."),
+) -> None:
+    """Show caught vs obtainable count and next recommended target."""
+    cfg = load_config(config)
+    game_id = cfg.project.game_id
+    stats = get_dex_stats(db_path, game_id)
+    next_target = get_next_target(db_path, game_id)
+
+    if json_output:
+        output: dict = dict(stats)
+        output["next_target"] = (
+            {
+                "species_id": next_target.species_id,
+                "pokemon_name": next_target.pokemon_name,
+                "hunting_method": next_target.hunting_method,
+                "preset_name": next_target.preset_name,
+                "priority": next_target.priority,
+            }
+            if next_target
+            else None
+        )
+        typer.echo(json.dumps(output, indent=2))
+        return
+
+    if stats["total"] == 0:
+        typer.echo(f"No shinydex entries found for {game_id}. Run `shinydex init-dex` first.")
+        return
+
+    next_str = (
+        f"{next_target.pokemon_name} ({next_target.preset_name})" if next_target else "all caught!"
+    )
+    typer.echo(f"Caught: {stats['caught']} / {stats['total']}  |  Next: {next_str}")
+
+
+@app.command()
+def plan(
+    config: Path = typer.Option(Path("agent.yaml"), help="Path to the agent config."),
+    db_path: Path = typer.Option(Path("runs/shinydex_agent.db"), help="Path to the database."),
+    run: bool = typer.Option(False, "--run", help="Execute the recommended hunt immediately."),
+    json_output: bool = typer.Option(False, "--json", help="Print as JSON."),
+    no_restart: bool = typer.Option(False, "--no-restart", help="Skip mGBA restart before running (only applies with --run)."),
+) -> None:
+    """Print the recommended next hunt target and the command to run it. Pass --run to execute immediately."""
+    cfg = load_config(config)
+    game_id = cfg.project.game_id
+    target = get_next_target(db_path, game_id)
+
+    if target is None:
+        typer.echo("All shinies caught!")
+        raise typer.Exit(code=0)
+
+    preset_path = REPO_ROOT / "presets" / f"{target.preset_name}.yaml"
+
+    if run:
+        merged = load_config(preset_path)
+        if target.config_override:
+            merged = merge_config_override(merged, target.config_override)
+        if not no_restart:
+            _restart_mgba(merged)
+        typer.echo(f"Running:  {target.pokemon_name} (#{target.species_id})")
+        typer.echo(f"Preset:   {preset_path}")
+        if target.config_override:
+            typer.echo(f"Overrides: {target.config_override}")
+        try:
+            result = Orchestrator(config=merged).run()
+        except KeyboardInterrupt:
+            raise typer.Exit(code=130)
+        except (EmulatorError, ValueError) as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1)
+        summary = result["summary"]
+        run_context = result["run_context"]
+        if json_output:
+            typer.echo(json.dumps(summary, indent=2))
+            return
+        typer.echo(f"Run ID: {summary['run_id']}")
+        typer.echo(f"Status: {summary['status']}")
+        typer.echo(f"Shiny found: {summary['shiny_found']}")
+        typer.echo(f"Attempts total: {summary['attempts_total']}")
+        typer.echo(f"Artifacts: {run_context.run_dir}")
+        if summary["status"] == "stopped":
+            raise typer.Exit(code=130)
+        return
+
+    preset_path_str = f"presets/{target.preset_name}.yaml"
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "species_id": target.species_id,
+                    "pokemon_name": target.pokemon_name,
+                    "hunting_method": target.hunting_method,
+                    "preset_name": target.preset_name,
+                    "config_override": json.loads(target.config_override)
+                    if target.config_override
+                    else None,
+                    "priority": target.priority,
+                    "encounter_rate": target.encounter_rate,
+                    "suggested_command": f"shinydex run --config {preset_path_str}",
+                },
+                indent=2,
+            )
+        )
+        return
+
+    typer.echo(f"Next target:  {target.pokemon_name} (#{target.species_id})")
+    typer.echo(f"Method:       {target.hunting_method}")
+    typer.echo(f"Preset:       {preset_path_str}")
+    if target.config_override:
+        typer.echo(f"Overrides:    {target.config_override}")
+    typer.echo(f"Run with:     shinydex run --config {preset_path_str}")
 
 
 def main() -> None:

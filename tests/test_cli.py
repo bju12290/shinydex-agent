@@ -513,11 +513,12 @@ def test_dev_restart_derives_scripts_and_port_from_config(monkeypatch, tmp_path)
     assert len(calls) == 1
     command = calls[0]
 
-    # Connector and RE worker should both be in the comma-separated script list.
+    # All three workers should be in the comma-separated script list.
     connector = str(repo_root / "scripts" / "mgba" / "mGBASocketServer.lua")
+    sr_worker = str(repo_root / "scripts" / "mgba" / "soft_reset_starter_worker.lua")
     re_worker = str(repo_root / "scripts" / "mgba" / "random_encounter_worker.lua")
     lua_script_idx = command.index("-LuaScriptPath")
-    assert command[lua_script_idx + 1] == f"{connector},{re_worker}"
+    assert command[lua_script_idx + 1] == f"{connector},{sr_worker},{re_worker}"
 
     # Port should be 8766 (random_encounter default).
     port_idx = command.index("-LuaWorkerPort")

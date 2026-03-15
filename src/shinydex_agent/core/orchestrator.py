@@ -13,7 +13,7 @@ from shinydex_agent.emulator.mgba_http import MgbaHttpAdapter
 from shinydex_agent.methods.base import MethodRunner
 from shinydex_agent.methods.random_encounter import RandomEncounterRunner
 from shinydex_agent.methods.soft_reset_starter import SoftResetStarterRunner
-from shinydex_agent.storage.db import store_attempts, store_run
+from shinydex_agent.storage.db import mark_caught, store_attempts, store_run
 from shinydex_agent.storage.models import AttemptRecord, RunRecord
 from shinydex_agent.utils.hashing import sha256_file
 from shinydex_agent.utils.time import utc_now
@@ -182,6 +182,18 @@ class Orchestrator:
                 for attempt in result["attempts"]
             ],
         )
+        if summary["shiny_found"] and summary.get("shiny_attempt"):
+            attempt = summary["shiny_attempt"]
+            # soft_reset_starter results have no "caught" key — the shiny is always kept
+            is_caught = attempt.get("caught", True)
+            if is_caught:
+                mark_caught(
+                    db_path,
+                    game_id=self.config.project.game_id,
+                    species_id=attempt["species"],
+                    run_id=run_context.run_id,
+                    caught_at=summary["finished_at"],
+                )
         if exception_to_raise is not None:
             raise exception_to_raise
         return {"summary": summary, "run_context": run_context}

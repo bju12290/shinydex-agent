@@ -67,6 +67,16 @@ def _build_active_status_from_timeline(run_dir: Path, timeline_path: Path) -> di
     attempt_rate_per_min = round((attempts_succeeded_total / runtime_seconds) * 60, 3) if runtime_seconds else 0.0
     attempt_failure_rate = round(failed_attempts_total / attempts_total, 4) if attempts_total else 0.0
 
+    pids = [
+        event.get("details", {}).get("pid")
+        for event in events
+        if isinstance(event, dict) and event.get("event") == "attempt_completed"
+        and event.get("details", {}).get("pid") is not None
+    ]
+    distinct_pid_count = len(set(pids))
+    duplicate_pid_count = len(pids) - distinct_pid_count
+    duplicate_pid_rate = round(duplicate_pid_count / len(pids), 4) if pids else 0.0
+
     last_event = events[-1] if isinstance(events[-1], dict) else {}
     last_state = _format_last_state(last_event)
     method_kind = run_started_event.get("details", {}).get("method_kind")
@@ -86,6 +96,9 @@ def _build_active_status_from_timeline(run_dir: Path, timeline_path: Path) -> di
         "attempt_failure_rate": attempt_failure_rate,
         "attempt_rate_per_min": attempt_rate_per_min,
         "recoveries_total": recoveries_total,
+        "distinct_pid_count": distinct_pid_count,
+        "duplicate_pid_count": duplicate_pid_count,
+        "duplicate_pid_rate": duplicate_pid_rate,
         "shiny_found": any(
             bool(event.get("details", {}).get("is_shiny"))
             for event in events
@@ -120,6 +133,9 @@ def _read_latest_stored_run_status(db_path: Path) -> dict[str, Any] | None:
         "attempt_failure_rate": attempt_failure_rate,
         "attempt_rate_per_min": run.attempt_rate_per_min,
         "recoveries_total": None,
+        "distinct_pid_count": run.distinct_pid_count,
+        "duplicate_pid_count": run.duplicate_pid_count,
+        "duplicate_pid_rate": round(run.duplicate_pid_count / (run.distinct_pid_count + run.duplicate_pid_count), 4) if (run.distinct_pid_count + run.duplicate_pid_count) > 0 else 0.0,
         "shiny_found": run.shiny_found,
         "last_state": f"run_{run.status}",
         "artifacts_dir": str(run.summary_path.parent),

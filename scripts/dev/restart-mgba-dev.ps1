@@ -80,7 +80,7 @@ $Config = @{
     MgbaExe                         = Join-Path $SharedRepoRoot "tools\mgba\mGBA.exe"
     MgbaHttpExe                     = Join-Path $SharedRepoRoot "tools\mgba-http\mGBA-http-0.8.1-win-x64-self-contained.exe"
     RomPath                         = Join-Path $SharedRepoRoot "roms\pokemon_firered_us.gba"
-    StatePath                       = Join-Path $SharedRepoRoot "states\gen3\firered\starter_before_pick_#3.ss1"
+    StatePath                       = Join-Path $SharedRepoRoot "states\gen3\firered\starter_before_pick_#1.ss2"
     LuaScriptPaths                  = @(
         (Join-Path $WorktreeRoot "scripts\mgba\soft_reset_starter_worker.lua"),
         (Join-Path $WorktreeRoot "scripts\mgba\mGBASocketServer.lua")

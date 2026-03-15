@@ -31,7 +31,7 @@ class StorageConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     root: Path = Path("runs")
-    db: Path = Path("runs/runs.db")
+    db: Path = Path("runs/shinydex_agent.db")
 
 
 class PolicyConfig(BaseModel):
@@ -143,6 +143,8 @@ class SoftResetStarterConfig(BaseModel):
     auto_advance_until_party: bool = True
     party_ready_tap_interval_frames: int = Field(default=8, ge=1)
     party_ready_timeout_frames: int = Field(default=600, ge=1)
+    hour_hand_max_frames: int = Field(default=0, ge=0)
+    minute_hand_max_frames: int = Field(default=0, ge=0)
     capture_first_attempt: bool = True
     capture_shiny_screenshot: bool = True
     debug_logging: bool = False

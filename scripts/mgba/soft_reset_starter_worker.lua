@@ -404,18 +404,16 @@ local function appendWaitUntilAction(target, checkpoint, durationFrames, repeatC
 	})
 end
 
-local function expandActions(rawActions, jitterFrames, softResetIncludesMenuSequence, gameId)
+local function expandActions(rawActions, jitterFrames, softResetIncludesMenuSequence, gameId, hourHandFrames)
 	local actions = {}
 	for _, action in ipairs(rawActions) do
 		if action.kind == "soft_reset" then
 			appendAction(actions, "reset", "", {}, 1, 1)
 			if softResetIncludesMenuSequence then
 				if gameId == "pokemon_firered_us" then
-					-- jitterFrames is passed so appendFireRedMenuSequence inserts independent
-					-- random waits before each tap group. math.random must be seeded before
-					-- this call (see initializeWorker) so each stage and each attempt uses a
-					-- distinct value instead of collapsing to ~tap_interval unique seed frames.
-					appendFireRedMenuSequence(actions, jitterFrames)
+					-- hourHandFrames: deterministic wait before title A-press (shifts TM0 → seed).
+					-- jitterFrames: random per-stage waits after the title press.
+					appendFireRedMenuSequence(actions, hourHandFrames, jitterFrames)
 				else
 					raiseError(
 						"soft_reset action with menu sequence is currently implemented only for pokemon_firered_us."
@@ -708,13 +706,37 @@ local function initializeWorker(payload)
 	if jitterFrames > 0 then
 		math.randomseed(emu:currentFrame() + (tonumber(payload.attempt) or 0) * 31337)
 	end
+	local hourHandFrames = tonumber(payload.hour_hand_frames) or 0
+	local prePartyWaitFrames = tonumber(payload.pre_party_wait_frames) or 0
 	local rawActions = parseActions(payload.actions or "")
 	local actions = expandActions(
 		rawActions,
 		jitterFrames,
 		softResetIncludesMenuSequence,
-		payload.game_id
+		payload.game_id,
+		hourHandFrames
 	)
+	-- Minute-hand sweep: N Left→Up turn pairs in the overworld before party selection.
+	-- Gen 3 calls Random() on every player direction change (turn-encounter check fires
+	-- regardless of tile type; result is just discarded on non-grass tiles). Each pair
+	-- produces exactly 2 Random() advances, giving 2N deterministic LCG steps that
+	-- shift gRngValue before the starter PID is generated. Player ends facing Up (same
+	-- as savestate starting direction). Idle waiting was discarded because Gen 3's LCG
+	-- only advances via explicit Random() calls, not by the passage of frames.
+	if prePartyWaitFrames > 0 then
+		-- Wait for the overworld to become fully interactive after the B-press that
+		-- dismisses the journal/transition. Without this buffer the tap inputs fire
+		-- during the fade-in and are swallowed before player control is restored.
+		appendAction(actions, "wait", "", {}, 180, 1)
+		-- 4-frame gap is the empirically verified minimum between directional inputs.
+		-- Anything less chains them into a walk command instead of two separate turns.
+		for _ = 1, prePartyWaitFrames do
+			appendAction(actions, "tap", "Left", {}, 2, 1)
+			appendAction(actions, "wait", "", {}, 4, 1)
+			appendAction(actions, "tap", "Up", {}, 2, 1)
+			appendAction(actions, "wait", "", {}, 4, 1)
+		end
+	end
 	worker = {
 		attempt = tonumber(payload.attempt) or 0,
 		gameId = payload.game_id,

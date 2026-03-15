@@ -1,0 +1,190 @@
+game_id: pokemon_firered_us
+
+# Obtainable shinies for Pokemon FireRed (US).
+# Each entry defines how to hunt the species and the base preset to use.
+# config_override is merged on top of the preset at run time — only include
+# fields that differ from the preset defaults.
+#
+# Fields:
+#   species_id     — national dex number
+#   pokemon_name   — lowercase display name
+#   hunting_method — soft_reset_starter | random_encounter
+#   encounter_rate — base encounter rate (0.0 for gifted/static Pokemon)
+#   priority       — lower = hunted first; edit to reorder your queue
+#   preset_name    — path under presets/ without .yaml extension
+#   location       — named hunt location for future planner use (null for soft resets)
+#   config_override — optional nested dict merged over the preset (null = no overrides)
+
+entries:
+  # --- Starters (soft reset) ---
+  - species_id: 1
+    pokemon_name: bulbasaur
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 10
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Bulbasaur
+
+  - species_id: 4
+    pokemon_name: charmander
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 11
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Charmander
+
+  - species_id: 7
+    pokemon_name: squirtle
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 12
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Squirtle
+
+  # --- Static gifts (soft reset) ---
+  - species_id: 106
+    pokemon_name: hitmonlee
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 20
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Hitmonlee
+
+  - species_id: 107
+    pokemon_name: hitmonchan
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 21
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Hitmonchan
+
+  - species_id: 138
+    pokemon_name: omanyte
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 22
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Omanyte
+
+  - species_id: 140
+    pokemon_name: kabuto
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 23
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Kabuto
+
+  - species_id: 144
+    pokemon_name: articuno
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 30
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Articuno
+
+  - species_id: 145
+    pokemon_name: zapdos
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 31
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Zapdos
+
+  - species_id: 146
+    pokemon_name: moltres
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 32
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Moltres
+
+  - species_id: 150
+    pokemon_name: mewtwo
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 33
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Mewtwo
+
+  - species_id: 374
+    pokemon_name: beldum
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 34
+    preset_name: gen3/firered_soft_reset
+    location: null
+    config_override:
+      method:
+        target_label: Beldum
+
+  # --- Random encounters (sample routes — extend as needed) ---
+  # location: named area identifier; route_actions/home_tile will be resolved
+  # from a locations table in a future planner update.
+  - species_id: 16
+    pokemon_name: pidgey
+    hunting_method: random_encounter
+    encounter_rate: 45.0
+    priority: 100
+    preset_name: gen3/firered_random_encounter
+    location: route_1
+    config_override: null
+
+  - species_id: 19
+    pokemon_name: rattata
+    hunting_method: random_encounter
+    encounter_rate: 45.0
+    priority: 101
+    preset_name: gen3/firered_random_encounter
+    location: route_1
+    config_override: null
+
+  - species_id: 41
+    pokemon_name: zubat
+    hunting_method: random_encounter
+    encounter_rate: 85.0
+    priority: 102
+    preset_name: gen3/firered_random_encounter
+    location: mt_moon_1f
+    config_override: null
+
+  - species_id: 23
+    pokemon_name: ekans
+    hunting_method: random_encounter
+    encounter_rate: 15.0
+    priority: 103
+    preset_name: gen3/firered_random_encounter
+    location: route_4
+    config_override: null
