@@ -24,7 +24,7 @@ class ConfigTests(unittest.TestCase):
 
         self.assertEqual(config.project.game_id, "pokemon_firered_us")
         self.assertEqual(config.method.kind, "soft_reset_starter")
-        self.assertEqual(config.policy.runtime_limit_hours, 12.0)
+        self.assertEqual(config.policy.runtime_limit_hours, 72.0)
 
     def test_firered_random_encounter_preset_loads(self) -> None:
         config = load_config(REPO_ROOT / "presets/gen3/firered_random_encounter.yaml")

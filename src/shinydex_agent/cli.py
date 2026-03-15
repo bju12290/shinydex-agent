@@ -81,6 +81,8 @@ def _print_status_snapshot(snapshot: dict, *, json_output: bool) -> None:
     typer.echo(f"Attempt rate per minute: {snapshot['attempt_rate_per_min']}")
     if snapshot.get("recoveries_total") is not None:
         typer.echo(f"Recoveries: {snapshot['recoveries_total']}")
+    if snapshot.get("duplicate_pid_count") is not None:
+        typer.echo(f"Duplicate PIDs: {snapshot['duplicate_pid_count']} / {snapshot.get('distinct_pid_count', 0) + snapshot['duplicate_pid_count']} ({snapshot['duplicate_pid_rate']:.1%})")
     typer.echo(f"Runtime seconds: {snapshot['runtime_seconds']}")
     typer.echo(f"Shiny found: {snapshot['shiny_found']}")
     typer.echo(f"Last state: {snapshot['last_state']}")
