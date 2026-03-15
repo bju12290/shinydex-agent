@@ -45,7 +45,7 @@ method:
     repeat: 1
   jitter_frames_min: 0
   jitter_frames_max: 0
-  hour_hand_max_frames: 1023         # sweep 0–1023 frames before title A-press (1024 unique seeds); 0 = disabled
+  hour_hand_max_frames: 78           # stride×13 sent to Lua; 78×13=1014 frames max ≈ same ~17s budget; 0 = disabled
   minute_hand_max_frames: 56         # sweep 0–56 Left→Up turn pairs before encounter; each pair = 2 Random() advances; 0 = disabled
   auto_advance_until_party: true
   party_ready_tap_interval_frames: 8
