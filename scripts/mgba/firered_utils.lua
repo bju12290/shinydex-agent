@@ -9,18 +9,17 @@
 -- Provides:
 --   FireredUtils.appendAction(target, kind, button, buttons, durationFrames, repeatCount)
 --   FireredUtils.appendTapUntilAction(target, checkpoint, button, durationFrames, tapIntervalFrames)
---   FireredUtils.appendFireRedMenuSequence(target [, hourHandFrames [, jitterFrames]])
+--   FireredUtils.appendWaitUntilAction(target, checkpoint, durationFrames)
+--   FireredUtils.appendFireRedMenuSequence(target [, _unused [, jitterFrames]])
 --     Appends the full reset-navigation sequence to `target`:
---       [hour-hand wait]  tap A until firered_title_input_ready  (3600f / 8f interval)
+--       wait until firered_title_input_ready      (3600f timeout, no inputs)
+--       [jitter wait]     tap A once              (seeds gRngValue from TM0)
 --       [jitter wait]     tap A until firered_main_menu_input_ready (1200f / 8f interval)
 --       [jitter wait]     tap A until firered_overworld_ready    (2400f / 8f interval)
 --       [jitter wait]     tap B for 2 frames (dismiss any overworld dialog)
---     hourHandFrames: exact deterministic idle wait inserted before the title-screen
---       A-press. This is the "hour hand" of the 2D PID sweep — it shifts the TM0 timer
---       value read at title-screen A-press, changing the initial RNG seed. Caller sets
---       this to (attempt - 1) % 1024 for a 1024-position deterministic sweep.
 --     jitterFrames: if > 0, inserts math.random(0, jitterFrames) idle frames before
---       each post-title tap group. Seed math.random before calling (see initializeWorker).
+--       the title A-press (randomizing TM0/seed) and before each subsequent tap
+--       group. Seed math.random before calling (see initializeWorker).
 --     Call this after emu:reset() to drive the game from the copyright screen back to
 --     the overworld without duplicating the state-machine in each worker.
 
@@ -35,6 +34,20 @@ function M.appendAction(target, kind, button, buttons, durationFrames, repeatCou
 		checkpoint = nil,
 		durationFrames = durationFrames,
 		repeatCount = repeatCount,
+	})
+end
+
+--- Append a wait_until action: hold no buttons and wait until `checkpoint` fires,
+--- aborting after `durationFrames` if the checkpoint is never satisfied.
+function M.appendWaitUntilAction(target, checkpoint, durationFrames)
+	table.insert(target, {
+		kind = "wait_until",
+		button = "",
+		buttons = {},
+		checkpoint = checkpoint,
+		tapIntervalFrames = 0,
+		durationFrames = durationFrames,
+		repeatCount = 1,
 	})
 end
 
@@ -56,26 +69,34 @@ end
 --- Drive each transition by checkpoint, tolerating swallowed inputs during startup.
 --- Designed to follow emu:reset() (copyright screen is the first thing after reset).
 ---
---- hourHandFrames (optional): exact deterministic idle wait before the title-screen
---- A-press. Controls which TM0 value is sampled when FireRed seeds its RNG, giving
---- 1024 distinct initial seeds across a 0–1023 frame sweep (hardware timer stride
---- is 18752 ticks/frame; GCD(18752, 65536) = 64 → 1024 reachable seeds).
+--- _unused (optional): formerly hourHandFrames for the deterministic 2D PID sweep.
+--- Retained in the signature so callers passing a value do not shift jitterFrames.
+--- Has no effect; the pre-title jitter below replaces it.
 ---
---- jitterFrames (optional): if > 0, a random wait in [0, jitterFrames] is inserted
---- before each post-title tap group. Seed math.random before calling.
-function M.appendFireRedMenuSequence(target, hourHandFrames, jitterFrames)
-	hourHandFrames = hourHandFrames or 0
+--- NOTE: jitter must fire AFTER title_ready, not before. A pre-title wait fires
+--- during the BIOS boot phase before FireRed initializes TM0, so it has no effect
+--- on the seed. The jitter placed here (after title_ready, before A) shifts TM0
+--- randomly at the exact moment FireRed reads it to seed gRngValue.
+---
+--- jitterFrames (optional): if > 0, inserts math.random(0, jitterFrames) idle frames
+--- before the title A-press (randomizing TM0/seed) and before each subsequent tap
+--- group. Seed math.random before calling (see initializeWorker).
+function M.appendFireRedMenuSequence(target, _unused, jitterFrames)
 	jitterFrames = jitterFrames or 0
 	local function jitter()
 		if jitterFrames > 0 then
 			M.appendAction(target, "wait", "", {}, math.random(0, jitterFrames), 1)
 		end
 	end
-	-- Hour hand: deterministic wait before title A-press to shift TM0 → initial seed.
-	if hourHandFrames > 0 then
-		M.appendAction(target, "wait", "", {}, hourHandFrames, 1)
-	end
-	M.appendTapUntilAction(target, "firered_title_input_ready", "A", 3600, 8)
+	-- Wait for title screen without pressing anything. The checkpoint fires once the
+	-- game is ready for input; TM0 is running but gRngValue is not yet seeded.
+	M.appendWaitUntilAction(target, "firered_title_input_ready", 3600)
+	-- Pre-title jitter: random wait after title_ready and before A-press. TM0 has been
+	-- running since game init and advances here. A random wait randomizes TM0 at the
+	-- exact frame FireRed seeds gRngValue, giving different seeds each reset.
+	jitter()
+	-- Single A-press that seeds gRngValue from TM0 and advances to the main menu.
+	M.appendAction(target, "tap", "A", {}, 2, 1)
 	jitter()
 	M.appendTapUntilAction(target, "firered_main_menu_input_ready", "A", 1200, 8)
 	jitter()

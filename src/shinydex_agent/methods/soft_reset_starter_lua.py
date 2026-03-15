@@ -134,7 +134,7 @@ class SoftResetStarterLuaClient:
             f"game_id={config.project.game_id}",
             f"party_slot={config.method.party_slot}",
             f"jitter_frames={jitter_frames}",
-            f"hour_hand_frames={_hour_hand_frames(attempt_number, config.method.hour_hand_max_frames, config.method.minute_hand_max_frames) * 13}",
+            f"hour_hand_frames={_hour_hand_frames(attempt_number, config.method.hour_hand_max_frames, config.method.minute_hand_max_frames)}",
             f"soft_reset_includes_menu_sequence={1 if config.method.soft_reset_includes_menu_sequence else 0}",
             f"auto_advance_until_party={1 if config.method.auto_advance_until_party else 0}",
             f"party_ready_tap_interval_frames={config.method.party_ready_tap_interval_frames}",
