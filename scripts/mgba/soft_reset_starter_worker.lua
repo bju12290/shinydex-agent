@@ -7,6 +7,12 @@ local client = nil
 local clientBuffer = ""
 local worker = nil
 local LOG_PREFIX = "[ShinyDexWorker] "
+-- Persists across attempts within the same session. homeTileX/Y is captured once from
+-- the savestate on attempt 1 and reused for all subsequent drift corrections.
+local persistentState = {
+	homeTileX = nil,
+	homeTileY = nil,
+}
 local resolvedRuntimeProfiles = {}
 local raiseError = _G.error or function(message)
 	assert(false, message)
@@ -43,6 +49,9 @@ local RUNTIME_PROFILES = {
 		iwramEnd = 0x03008000,
 		taskCount = 16,
 		taskSize = 40,
+		-- gSaveBlock1Ptr: IWRAM pointer to gSaveBlock1. pos.x (u16) at +0, pos.y (u16) at +2.
+		-- Verified 0x03005008 via probe-pos (2026-03-10).
+		gSaveBlock1Ptr = 0x03005008,
 	},
 }
 
@@ -648,6 +657,18 @@ local function sendResult(fields)
 	client:send(table.concat(parts, "\t") .. "\n")
 end
 
+local function readPlayerTilePos(gameId)
+	local profile = RUNTIME_PROFILES[gameId]
+	if not profile or not profile.gSaveBlock1Ptr then
+		return nil, nil
+	end
+	local base = emu:read32(profile.gSaveBlock1Ptr)
+	if base == 0 then
+		return nil, nil
+	end
+	return emu:read16(base + 0), emu:read16(base + 2)
+end
+
 local function readPartyPokemon(gameId, slot)
 	local profile = PROFILES[gameId]
 	if not profile then
@@ -746,6 +767,13 @@ local function initializeWorker(payload)
 		partyReadyTapIntervalFrames = tonumber(payload.party_ready_tap_interval_frames) or 8,
 		partyReadyTimeoutFrames = tonumber(payload.party_ready_timeout_frames) or 600,
 		statePath = payload.state_path or "",
+		-- Drift correction: enabled whenever turn pairs were injected.
+		-- post_turn_check fires after all actions complete, reads the player tile, and
+		-- walks back to homeTile if the position shifted during the rotation sequence.
+		turnDriftCheckEnabled = prePartyWaitFrames > 0,
+		stageCorrectionDir = nil,
+		stageCorrectionTileFrames = 0,
+		stageCorrectionFramesTotal = 0,
 		actions = actions,
 		actionIndex = 1,
 		repeatIndex = 0,
@@ -838,7 +866,11 @@ local function startNextAction()
 	end
 	local action = worker.actions[worker.actionIndex]
 	if not action then
-		if worker.autoAdvanceUntilParty then
+		if worker.turnDriftCheckEnabled then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " actions complete; entering post_turn_check")
+			worker.stage = "post_turn_check"
+			worker.stageCorrectionFramesTotal = 0
+		elseif worker.autoAdvanceUntilParty then
 			debugLog(
 				"frame=" .. tostring(emu:currentFrame()) ..
 				" entering party_wait timeout=" .. tostring(worker.partyReadyTimeoutFrames) ..
@@ -923,6 +955,16 @@ local function processWorkerFrame()
 		if worker.statePath ~= "" then
 			debugLog("frame=" .. tostring(emu:currentFrame()) .. " loadStateFile path=" .. tostring(worker.statePath))
 			emu:loadStateFile(worker.statePath)
+			-- Capture home tile from the savestate (authoritative position).
+			-- Only done once per session; subsequent attempts reuse this value.
+			if persistentState.homeTileX == nil then
+				local px, py = readPlayerTilePos(worker.gameId)
+				if px ~= nil then
+					persistentState.homeTileX = px
+					persistentState.homeTileY = py
+					debugLog("prepare: captured home tile x=" .. px .. " y=" .. py)
+				end
+			end
 		end
 		worker.stage = "next_action"
 		return
@@ -1028,6 +1070,98 @@ local function processWorkerFrame()
 				tostring(worker.stageMask)
 			)
 			finishActionRepeat()
+		end
+		return
+	end
+
+	if worker.stage == "post_turn_check" then
+		emu:setKeys(0)
+		local tile = { x = persistentState.homeTileX, y = persistentState.homeTileY }
+		if tile.x == nil then
+			-- Home tile not captured (no savestate on this run); skip correction.
+			debugLog("post_turn_check: home tile unknown, skipping correction")
+			worker.stage = "post_turn_face_up"
+			worker.stageFramesRemaining = 2
+			return
+		end
+		local px, py = readPlayerTilePos(worker.gameId)
+		if px == nil then
+			debugLog("post_turn_check: position unreadable, skipping correction")
+			worker.stage = "post_turn_face_up"
+			worker.stageFramesRemaining = 2
+			return
+		end
+		if px == tile.x and py == tile.y then
+			debugLog(
+				"frame=" .. tostring(emu:currentFrame()) ..
+				" post_turn_check: on home tile px=" .. px .. " py=" .. py
+			)
+			worker.stage = "post_turn_face_up"
+			worker.stageFramesRemaining = 2
+			return
+		end
+		-- Drift detected — walk back toward home tile (X axis first, then Y).
+		if worker.stageCorrectionFramesTotal >= 300 then
+			failWorker(
+				"post_turn drift correction exceeded 300 frames" ..
+				" (home=" .. tile.x .. "," .. tile.y ..
+				" px=" .. px .. " py=" .. py .. ")"
+			)
+			return
+		end
+		local corrDir
+		if px < tile.x then corrDir = "Right"
+		elseif px > tile.x then corrDir = "Left"
+		elseif py < tile.y then corrDir = "Down"
+		else corrDir = "Up" end
+		debugLog(
+			"frame=" .. tostring(emu:currentFrame()) ..
+			" post_turn_check: drift detected corrDir=" .. corrDir ..
+			" px=" .. px .. " py=" .. py ..
+			" totalCorrFrames=" .. worker.stageCorrectionFramesTotal
+		)
+		worker.stageCorrectionDir = corrDir
+		worker.stageCorrectionTileFrames = 8  -- one tile at run speed (B held)
+		worker.stage = "post_turn_correct"
+		return
+	end
+
+	if worker.stage == "post_turn_correct" then
+		local dirBit = BUTTON_BITS[worker.stageCorrectionDir] or 0
+		local bBit = BUTTON_BITS["B"]
+		emu:setKeys(dirBit | bBit)
+		worker.stageCorrectionTileFrames = worker.stageCorrectionTileFrames - 1
+		worker.stageCorrectionFramesTotal = worker.stageCorrectionFramesTotal + 1
+		if worker.stageCorrectionTileFrames <= 0 then
+			emu:setKeys(0)
+			worker.stage = "post_turn_check"
+		end
+		return
+	end
+
+	if worker.stage == "post_turn_face_up" then
+		-- Tap Up to ensure the player is facing the pokeball before party pickup.
+		emu:setKeys(BUTTON_BITS["Up"])
+		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+		if worker.stageFramesRemaining <= 0 then
+			emu:setKeys(0)
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " post_turn_face_up: done")
+			if worker.autoAdvanceUntilParty then
+				debugLog(
+					"frame=" .. tostring(emu:currentFrame()) ..
+					" entering party_wait timeout=" .. tostring(worker.partyReadyTimeoutFrames) ..
+					" tap_interval=" .. tostring(worker.partyReadyTapIntervalFrames)
+				)
+				worker.stage = "party_wait"
+				worker.partyStartFrame = emu:currentFrame()
+				worker.nextPartyTapFrame = worker.partyStartFrame
+				worker.lastPartyLogFrame = worker.partyStartFrame
+				worker.stageFramesRemaining = 0
+				worker.stageMask = 0
+			else
+				local observed = readPartyPokemon(worker.gameId, worker.partySlot)
+				completeWorker(observed, worker.jitterFrames)
+			end
 		end
 		return
 	end
