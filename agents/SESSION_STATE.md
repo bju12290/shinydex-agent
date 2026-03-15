@@ -4,7 +4,7 @@
 Local automation runner for emulator-driven Pokemon shiny hunting (Gen 3 / mGBA-first). Python orchestrates run lifecycle, artifacts, and storage. Lua workers own all emulator input sequences and per-attempt timing. The two layers communicate over TCP sockets.
 
 ## Current Goal
-Milestone 5 prep complete. 2D PID sweep implemented and validated. `claude` branch merged into `master`. 123 tests passing.
+RNG seed architecture cleaned up and corrected (2026-03-15). Hour-hand sweep removed, jitter double-random fixed, post-seed jitter removed. `jitter_frames_max: 511` in preset. 123 tests passing.
 
 ## Current Architecture
 
@@ -59,24 +59,30 @@ None.
 - **`plan --run`** is the primary autonomous loop entry point: pick next target → merge preset + override → run → orchestrator marks caught → repeat.
 - 123 tests passing.
 
+## Recent Changes (RNG Cleanup — 2026-03-15)
+- **Hour-hand sweep removed**: `hour_hand_max_frames` field dropped from `SoftResetStarterConfig`, `_hour_hand_frames()` deleted from `soft_reset_starter_lua.py`, `hourHandFrames` parameter removed from `expandActions` and `appendFireRedMenuSequence`. Root cause for abandonment: TM0 stride coincidence (7 × 18,752 mod 65,536 ≈ 0) collapsed any stride-based deterministic sweep to period ~399 attempts.
+- **Post-seed jitter removed**: three `jitter()` calls after the title A-press deleted from `appendFireRedMenuSequence` in `firered_utils.lua`. Gen 3 RNG does not advance on idle frames; those waits were pure overhead (~1.5s average per attempt wasted).
+- **Double-random jitter fixed**: previously Python picked J ∈ [0, max] and Lua did `math.random(0, J)`, concentrating actual waits near 0 (E[W] = max/4). Now the Python-passed value is used directly as the wait. `math.randomseed` block in the worker removed (now dead code). Logged `jitter_frames` now reflects actual wait applied.
+- **`jitter_frames_max` raised to 511 in preset**: covers 512 of the 1,024 reachable TM0 seeds (orbit period = 65,536 / GCD(18,752, 65,536) = 1,024) × 57 minute-hand positions = 29,184 PID positions, ~97% probability of containing a shiny.
+- **README updated**: new `## RNG seed diversity` section documents the orbit math, the jitter/minute-hand tradeoff table, and the "≥1 shiny in space" probability per `jitter_frames_max` setting.
+- **Duplicate-PID analysis**: observed 8/131 duplicates (effective pool ~1,073) confirmed the double-random was the culprit — all duplicate pairs were separated by exactly 57 or 114 attempts (minute-hand cycle boundary), with jitter providing only ~19 effective seeds instead of 61.
+- 123 tests passing.
+
 ## Recent Changes (2D PID Sweep — 2026-03-14)
-- **Root cause identified**: Gen 3 LCG is event-driven — `gRngValue` only advances via explicit `Random()` calls. Idle overworld waiting produces zero advances. The observed period-7 duplicate PIDs were caused by TM0 hardware timer wrap (7 × 18752 = 131264 ≈ 2 × 65536, same seed bucket every 7 attempts) combined with the lack of any overworld RNG advancement.
+- **Root cause identified**: Gen 3 LCG is event-driven — `gRngValue` only advances via explicit `Random()` calls. Idle overworld waiting produces zero advances. The observed period-7 duplicate PIDs were caused by TM0 hardware timer wrap combined with the lack of any overworld RNG advancement.
 - **State_path fix**: `soft_reset_starter_lua.py` now sends the resolved state path only on attempt 1. Loading the savestate every attempt restored hardware timer registers to the same value, causing identical RNG seeds across all attempts.
-- **Hour-hand sweep**: `firered_utils.lua` `appendFireRedMenuSequence` gains `hourHandFrames` parameter — deterministic idle wait inserted before the title-screen A-press, shifting the TM0 value read at seed time. 1024 reachable seeds across a 0–1023 frame sweep (stride 18752 ticks/frame; GCD(18752, 65536) = 64).
 - **Minute-hand sweep**: N Left→Up player turn pairs injected into `soft_reset_starter_worker.lua` after the B-press (dismiss journal) and before party selection. Each direction change fires the turn-encounter `Random()` call regardless of tile type — exactly 2 LCG advances per pair. 0–56 pairs = 57 distinct gRngValue offsets.
-- **Odometer pattern**: Python `_hour_hand_frames` / `_minute_hand_frames` helpers implement the odometer — minute cycles 0–56, hour advances once per full minute cycle. Prevents lockstep incrementing that would collapse the space to a period-7 cycle.
 - **Timing**: 180-frame pre-wait after B-press (overworld must be interactive); 4-frame inter-tap gap empirically confirmed as minimum (below 4, FireRed chains inputs into a walk). Worst-case overhead at N=56: 852 frames ≈ 14s.
-- **Jitter moved into menu sequence**: per-stage `math.random(0, jitterFrames)` waits now injected inside `appendFireRedMenuSequence` (after title, after main menu, after overworld transitions) rather than as a single post-reset wait.
 - **Duplicate-PID tracking**: `status.py` computes `distinct_pid_count`, `duplicate_pid_count`, `duplicate_pid_rate` from live timeline; `cli.py` prints them in `shinydex status`.
-- **Config fields**: `hour_hand_max_frames` and `minute_hand_max_frames` added to `SoftResetStarterConfig`. Default 0 (disabled).
+- **Config fields**: `minute_hand_max_frames` added to `SoftResetStarterConfig`. Default 0 (disabled).
 - **Validation**: 30 runs, 0 duplicate PIDs confirmed at `minute_hand_max_frames: 56`, `jitter_frames_max: 0`.
 - **Merge**: `worktrees/claude` merged into `master` (2026-03-14). Stray partial changes on master discarded; worktree code wins all conflicts.
 
 ## Next Step
 Next milestone candidates:
+- Validate jitter fix: run 200+ attempts with `jitter_frames_max: 511` and confirm duplicate rate drops to birthday-paradox baseline (~0.3% expected collisions at 29,184 pool).
 - Reduce 180-frame pre-wait overhead (test at 90f or 60f; must confirm overworld is interactive before turn inputs fire).
 - Disable `debug_logging` and reset `attempt_limit` in preset for production hunts.
-- Full 2D sweep validation: run enough attempts to cycle the hour hand multiple times and confirm PID diversity holds.
 - Location registry: resolve `location` names to `route_actions` + `home_tile` config, enabling `plan --run` to navigate to the hunt spot without manual player positioning.
 - LLM-driven overworld navigation to reach hunt locations (Milestone 5).
 - Codex queue: CT-8 (env.json artifact), CT-9 (list filters), CT-10 (attempt-timing stats).

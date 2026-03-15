@@ -8,26 +8,6 @@ from shinydex_agent.config.models import AgentConfig, InputActionConfig
 from shinydex_agent.emulator.errors import EmulatorCommandError, EmulatorConnectionError
 
 
-def _hour_hand_frames(attempt_number: int, hour_hand_max_frames: int, minute_hand_max_frames: int) -> int:
-    """Return the per-attempt title-screen wait for the hour-hand sweep.
-
-    Advances one step every (minute_hand_max_frames + 1) attempts so that the
-    minute hand completes a full 0–56 cycle before the hour hand advances at all.
-    This is the odometer pattern: minute = fast inner wheel, hour = slow outer wheel.
-
-    Without this, both counters increment in lockstep (hour=minute=0,1,2,...) for
-    the first 57 attempts, and their combined LCG effect cycles with a short period
-    (observed: 7) instead of the intended 58,368-position space.
-
-    Hardware timer stride ~18752 ticks/frame; GCD(18752, 65536)=64 → 1024 reachable
-    seeds across a 0–1023 frame sweep. Returns 0 when disabled.
-    """
-    if hour_hand_max_frames <= 0:
-        return 0
-    minute_cycle = (minute_hand_max_frames + 1) if minute_hand_max_frames > 0 else 1
-    return ((attempt_number - 1) // minute_cycle) % (hour_hand_max_frames + 1)
-
-
 def _minute_hand_frames(attempt_number: int, minute_hand_max_frames: int) -> int:
     """Return the per-attempt idle-wait frame count for the minute-hand sweep.
 
@@ -134,7 +114,6 @@ class SoftResetStarterLuaClient:
             f"game_id={config.project.game_id}",
             f"party_slot={config.method.party_slot}",
             f"jitter_frames={jitter_frames}",
-            f"hour_hand_frames={_hour_hand_frames(attempt_number, config.method.hour_hand_max_frames, config.method.minute_hand_max_frames)}",
             f"soft_reset_includes_menu_sequence={1 if config.method.soft_reset_includes_menu_sequence else 0}",
             f"auto_advance_until_party={1 if config.method.auto_advance_until_party else 0}",
             f"party_ready_tap_interval_frames={config.method.party_ready_tap_interval_frames}",
