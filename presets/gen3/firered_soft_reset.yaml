@@ -44,7 +44,7 @@ method:
   - kind: soft_reset
     repeat: 1
   jitter_frames_min: 0
-  jitter_frames_max: 4               # per-tap jitter (used in both pre-title wait and every tap_until press); must stay small or navigation becomes very slow
+  jitter_frames_max: 60              # random wait injected once before each menu checkpoint (pre-title, post-title, post-main-menu, post-overworld)
   hour_hand_max_frames: 0            # disabled; replaced by jitter
   minute_hand_max_frames: 56         # sweep 0–56 Left→Up turn pairs before encounter; each pair = 2 Random() advances; 0 = disabled
   auto_advance_until_party: true

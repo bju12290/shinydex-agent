@@ -1054,7 +1054,7 @@ local function processWorkerFrame()
 			)
 			worker.stage = "tap_until_tap"
 			worker.stageTapIntervalFrames = 2
-			worker.stageNextTapFrame = currentFrame + worker.actions[worker.actionIndex].tapIntervalFrames + math.random(0, worker.jitterFrames)
+			worker.stageNextTapFrame = currentFrame + worker.actions[worker.actionIndex].tapIntervalFrames
 		end
 		return
 	end
@@ -1219,7 +1219,7 @@ local function processWorkerFrame()
 			worker.stage = "party_tap"
 			worker.stageFramesRemaining = 2
 			worker.stageMask = BUTTON_BITS.A
-			worker.nextPartyTapFrame = currentFrame + worker.partyReadyTapIntervalFrames + math.random(0, worker.jitterFrames)
+			worker.nextPartyTapFrame = currentFrame + worker.partyReadyTapIntervalFrames
 		end
 	end
 end
