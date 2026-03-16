@@ -951,7 +951,7 @@ local function initializeWorker(payload)
 		fleeEncountered = nil,
 		fleeAttempts = 0,
 		fleeNavigated = false,
-		recoveryMode = false,
+		recoveryMode = false,  -- true while running post-flee soft-reset menu sequence
 		homeTile = (payload.home_tile_x ~= nil and payload.home_tile_x ~= "") and {
 			x = tonumber(payload.home_tile_x),
 			y = tonumber(payload.home_tile_y),
@@ -1047,6 +1047,7 @@ local function startNextAction()
 	if not action then
 		-- Recovery actions complete: soft reset navigated back to overworld; finish the attempt.
 		if worker.recoveryMode then
+			-- Flee soft reset: complete with the non-shiny encounter data.
 			debugLog("frame=" .. tostring(emu:currentFrame()) .. " soft reset recovery complete; overworld reached")
 			persistentState.canSkipLoadstate = true
 			completeWorker(worker.fleeEncountered)
@@ -1096,8 +1097,19 @@ local function startNextAction()
 			-- (CATCH_ALL_ENCOUNTERS=true overrides the shiny requirement for testing.)
 			local slotIndex, ballId, upPresses = findPreferredBall(worker.gameId, worker.catchPreferredBalls)
 			if slotIndex == nil then
-				debugLog("frame=" .. tostring(emu:currentFrame()) .. " shiny: no balls available; skipping catch")
-				completeWorkerCatch(result, false, 0, 0)
+				-- No matching balls in bag. Flee instead of completing immediately — completing here
+				-- would fire loadStateFile on the next attempt while still mid-battle (visual "soft reset").
+				-- If flee is not configured, complete immediately (will loadstate next attempt; expected edge case).
+				workerLog("frame=" .. tostring(emu:currentFrame()) .. " catch: no matching balls in bag (IDs: " .. table.concat(worker.catchPreferredBalls, ",") .. "); falling back to flee")
+				if worker.maxFleeAttempts > 0 then
+					worker.stage = "flee_text_wait"
+					worker.stageFramesRemaining = 300
+					worker.fleeEncountered = result
+					worker.fleeAttempts = 0
+					worker.fleeNavigated = false
+				else
+					completeWorkerCatch(result, false, 0, 0)
+				end
 				return
 			end
 			worker.catchEncountered = result
@@ -1196,13 +1208,25 @@ local function processWorkerFrame()
 
 	if worker.stage == "prepare" then
 		emu:setKeys(0)
-		if worker.statePath ~= "" then
-			if persistentState.canSkipLoadstate then
-				debugLog("frame=" .. tostring(emu:currentFrame()) .. " loadState skipped (post-flee overworld)")
-			else
-				debugLog("frame=" .. tostring(emu:currentFrame()) .. " loadStateFile path=" .. tostring(worker.statePath))
-				emu:loadStateFile(worker.statePath)
+		if persistentState.canSkipLoadstate then
+			-- Post-flee or post-catch overworld: skip reset, proceed directly to route_actions.
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " prepare: skipping reset (post-flee/post-catch overworld)")
+		else
+			-- Soft reset and navigate back to overworld via FireRed menu sequence.
+			-- Used for error recovery (faint, HP threshold, failed catch, start of run).
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " prepare: soft reset")
+			emu:reset()
+			local menuActions = {}
+			FireredUtils.appendFireRedMenuSequence(menuActions)
+			-- 180-frame stability wait: ensures overworld fully settled before route_actions begin.
+			FireredUtils.appendAction(menuActions, "wait", "", {}, 180, 1)
+			-- Append original route_actions after menu navigation.
+			for _, action in ipairs(worker.actions) do
+				table.insert(menuActions, action)
 			end
+			worker.actions = menuActions
+			worker.actionIndex = 1
+			worker.repeatIndex = 0
 		end
 		persistentState.canSkipLoadstate = false
 		worker.stage = "next_action"
@@ -1787,7 +1811,10 @@ local function processWorkerFrame()
 	end
 
 	if worker.stage == "catch_bag_open_wait" then
-		-- Fixed wait for bag to fully open, then route to pocket nav or slot nav.
+		-- Fixed wait for bag to fully open, then route to pocket nav or slot normalize.
+		-- Always normalize cursor to Cancel before navigating Up — handles both fresh opens
+		-- (cursor saved in gSaveBlock1 at last position) and retries where the slot index
+		-- may have shifted because a ball type ran out and a fallback type is now in use.
 		emu:setKeys(0)
 		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
 		if worker.stageFramesRemaining <= 0 then
@@ -1796,13 +1823,10 @@ local function processWorkerFrame()
 				worker.catchPocketNavPhase = "press"
 				worker.stage = "catch_pocket_nav"
 				worker.stageFramesRemaining = 8
-			elseif worker.catchSlotNavOffset > 0 then
-				worker.catchSlotNavRemaining = worker.catchSlotNavOffset
-				worker.catchNavPhase = "press"
-				worker.stage = "catch_slot_nav"
-				worker.stageFramesRemaining = 8
 			else
-				worker.stage = "catch_select_ball"
+				worker.catchSlotNavRemaining = POKEBALLS_POCKET_SLOTS + 1
+				worker.catchNavPhase = "press"
+				worker.stage = "catch_slot_normalize"
 				worker.stageFramesRemaining = 8
 			end
 		end
@@ -1827,14 +1851,49 @@ local function processWorkerFrame()
 				if worker.catchPocketNavRemaining > 0 then
 					worker.catchPocketNavPhase = "press"
 					worker.stageFramesRemaining = 8
-				elseif worker.catchSlotNavOffset > 0 then
-					worker.catchSlotNavRemaining = worker.catchSlotNavOffset
+				else
+					-- Pocket nav done; normalize slot cursor to Cancel before navigating Up.
+					worker.catchSlotNavRemaining = POKEBALLS_POCKET_SLOTS + 1
 					worker.catchNavPhase = "press"
-					worker.stage = "catch_slot_nav"
+					worker.stage = "catch_slot_normalize"
+					worker.stageFramesRemaining = 8
+				end
+			end
+		end
+		return
+	end
+
+	if worker.stage == "catch_slot_normalize" then
+		-- Press Down (POKEBALLS_POCKET_SLOTS+1) times to normalize cursor to Cancel.
+		-- In-battle bag item list does not wrap; extra Down presses stay at Cancel.
+		-- Handles saves where the bag cursor was preserved at the last-thrown ball.
+		if worker.catchNavPhase == "press" then
+			emu:setKeys(BUTTON_BITS["Down"])
+			worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+			if worker.stageFramesRemaining <= 0 then
+				emu:setKeys(0)
+				worker.catchSlotNavRemaining = worker.catchSlotNavRemaining - 1
+				worker.catchNavPhase = "gap"
+				worker.stageFramesRemaining = 8
+			end
+		else
+			emu:setKeys(0)
+			worker.stageFramesRemaining = worker.stageFramesRemaining - 1
+			if worker.stageFramesRemaining <= 0 then
+				if worker.catchSlotNavRemaining > 0 then
+					worker.catchNavPhase = "press"
 					worker.stageFramesRemaining = 8
 				else
-					worker.stage = "catch_select_ball"
-					worker.stageFramesRemaining = 8
+					-- Cursor at Cancel; navigate Up to target ball.
+					if worker.catchSlotNavOffset > 0 then
+						worker.catchSlotNavRemaining = worker.catchSlotNavOffset
+						worker.catchNavPhase = "press"
+						worker.stage = "catch_slot_nav"
+						worker.stageFramesRemaining = 8
+					else
+						worker.stage = "catch_select_ball"
+						worker.stageFramesRemaining = 8
+					end
 				end
 			end
 		end
@@ -1975,11 +2034,16 @@ local function processWorkerFrame()
 	end
 
 	if worker.stage == "catch_dismiss_caught_flow" then
-		-- Tap B every 30 frames until firered_overworld_ready (catch succeeded).
+		-- Tap B every 30 frames until overworld (caught) or action menu (broke free + wild attacked).
 		if isCheckpointSatisfied("firered_overworld_ready") then
 			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch succeeded (dismiss flow)")
 			worker.stage = "catch_overworld_settle"
 			worker.stageFramesRemaining = 60
+			return
+		end
+		if isCheckpointSatisfied("firered_battle_action_ready") then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch broke free (dismiss flow); action menu ready")
+			worker.stage = "catch_broke_free"
 			return
 		end
 		-- Faint edge case: if HP drops to 0, complete as failed catch.
@@ -2005,10 +2069,11 @@ local function processWorkerFrame()
 	end
 
 	if worker.stage == "catch_overworld_settle" then
-		-- Fixed settle wait after catching; then complete with caught=true.
+		-- Fixed settle wait after catching; complete the attempt.
 		emu:setKeys(0)
 		worker.stageFramesRemaining = worker.stageFramesRemaining - 1
 		if worker.stageFramesRemaining <= 0 then
+			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch settled; completing attempt")
 			completeWorkerCatch(worker.catchEncountered, true, worker.catchThrows, worker.catchBallId)
 		end
 		return
@@ -2022,8 +2087,8 @@ local function processWorkerFrame()
 			completeWorkerCatch(worker.catchEncountered, false, worker.catchThrows, worker.catchBallId)
 			return
 		end
-		-- Re-find preferred ball (to check availability; inventory may have changed).
-		local slotIndex, ballId, _ = findPreferredBall(worker.gameId, worker.catchPreferredBalls)
+		-- Re-find preferred ball (inventory may have changed; slot order shifts when a type runs out).
+		local slotIndex, ballId, upPresses = findPreferredBall(worker.gameId, worker.catchPreferredBalls)
 		if slotIndex == nil then
 			debugLog("frame=" .. tostring(emu:currentFrame()) .. " catch: no balls remaining; giving up")
 			completeWorkerCatch(worker.catchEncountered, false, worker.catchThrows, worker.catchBallId)
@@ -2031,10 +2096,10 @@ local function processWorkerFrame()
 		end
 		worker.catchBallSlot = slotIndex
 		worker.catchBallId = ballId
-		-- Bag action-menu cursor stays on BAG; bag pocket cursor stays on PokeBalls;
-		-- bag item cursor stays on the last-thrown ball. No navigation needed at all.
+		-- Always normalize cursor to Cancel then nav up; slot index may have shifted if the
+		-- previous ball type ran out and a fallback type is now selected.
 		worker.catchPocketNavPresses = 0
-		worker.catchSlotNavOffset = 0
+		worker.catchSlotNavOffset = upPresses
 		-- Action menu cursor stays on BAG; press A again to re-open bag.
 		debugLog(
 			"frame=" .. tostring(emu:currentFrame()) ..

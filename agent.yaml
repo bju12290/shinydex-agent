@@ -56,15 +56,15 @@ method:
   max_steps_per_attempt: 3600
   max_flee_attempts: 5
   heal_strategy: none
-  heal_hp_threshold: 0.3
+  heal_hp_threshold: 0.99
   home_tile:
     x: 6
     y: 33
   catch:
     preferred_balls:
+      - Poke Ball
       - Great Ball
       - Ultra Ball
-      - Poke Ball
     max_throw_attempts: 10
   capture_encounter_screenshot: true
   capture_shiny_screenshot: true

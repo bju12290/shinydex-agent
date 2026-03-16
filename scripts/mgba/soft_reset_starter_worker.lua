@@ -413,16 +413,14 @@ local function appendWaitUntilAction(target, checkpoint, durationFrames, repeatC
 	})
 end
 
-local function expandActions(rawActions, jitterFrames, softResetIncludesMenuSequence, gameId, hourHandFrames)
+local function expandActions(rawActions, jitterFrames, softResetIncludesMenuSequence, gameId)
 	local actions = {}
 	for _, action in ipairs(rawActions) do
 		if action.kind == "soft_reset" then
 			appendAction(actions, "reset", "", {}, 1, 1)
 			if softResetIncludesMenuSequence then
 				if gameId == "pokemon_firered_us" then
-					-- hourHandFrames: deterministic wait before title A-press (shifts TM0 → seed).
-					-- jitterFrames: random per-stage waits after the title press.
-					appendFireRedMenuSequence(actions, hourHandFrames, jitterFrames)
+					appendFireRedMenuSequence(actions, jitterFrames)
 				else
 					raiseError(
 						"soft_reset action with menu sequence is currently implemented only for pokemon_firered_us."
@@ -718,24 +716,13 @@ local function initializeWorker(payload)
 			"soft_reset action with menu sequence is currently implemented only for pokemon_firered_us."
 		)
 	end
-	-- Seed math.random from the current frame (pre-reset) combined with the attempt
-	-- number. The frame counter is not reset until emu:reset() fires later in the
-	-- action sequence, so emu:currentFrame() here reflects accumulated wall-clock
-	-- variation (Python RTT, processing time) and differs between attempts. This
-	-- ensures appendFireRedMenuSequence's per-stage math.random(0, jitterFrames)
-	-- calls produce independent values across attempts and across stages.
-	if jitterFrames > 0 then
-		math.randomseed(emu:currentFrame() + (tonumber(payload.attempt) or 0) * 31337)
-	end
-	local hourHandFrames = tonumber(payload.hour_hand_frames) or 0
 	local prePartyWaitFrames = tonumber(payload.pre_party_wait_frames) or 0
 	local rawActions = parseActions(payload.actions or "")
 	local actions = expandActions(
 		rawActions,
 		jitterFrames,
 		softResetIncludesMenuSequence,
-		payload.game_id,
-		hourHandFrames
+		payload.game_id
 	)
 	-- Minute-hand sweep: N Left→Up turn pairs in the overworld before party selection.
 	-- Gen 3 calls Random() on every player direction change (turn-encounter check fires
@@ -1054,7 +1041,7 @@ local function processWorkerFrame()
 			)
 			worker.stage = "tap_until_tap"
 			worker.stageTapIntervalFrames = 2
-			worker.stageNextTapFrame = currentFrame + worker.actions[worker.actionIndex].tapIntervalFrames + math.random(0, worker.jitterFrames)
+			worker.stageNextTapFrame = currentFrame + worker.actions[worker.actionIndex].tapIntervalFrames
 		end
 		return
 	end
@@ -1219,7 +1206,7 @@ local function processWorkerFrame()
 			worker.stage = "party_tap"
 			worker.stageFramesRemaining = 2
 			worker.stageMask = BUTTON_BITS.A
-			worker.nextPartyTapFrame = currentFrame + worker.partyReadyTapIntervalFrames + math.random(0, worker.jitterFrames)
+			worker.nextPartyTapFrame = currentFrame + worker.partyReadyTapIntervalFrames
 		end
 	end
 end

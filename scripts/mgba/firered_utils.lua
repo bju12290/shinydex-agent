@@ -9,17 +9,16 @@
 -- Provides:
 --   FireredUtils.appendAction(target, kind, button, buttons, durationFrames, repeatCount)
 --   FireredUtils.appendTapUntilAction(target, checkpoint, button, durationFrames, tapIntervalFrames)
---   FireredUtils.appendWaitUntilAction(target, checkpoint, durationFrames)
---   FireredUtils.appendFireRedMenuSequence(target [, _unused [, jitterFrames]])
+--   FireredUtils.appendFireRedMenuSequence(target [, jitterFrames])
 --     Appends the full reset-navigation sequence to `target`:
---       wait until firered_title_input_ready      (3600f timeout, no inputs)
+--       tap A until firered_title_input_ready     (3600f timeout, 8f interval)
 --       [jitter wait]     tap A once              (seeds gRngValue from TM0)
 --       [jitter wait]     tap A until firered_main_menu_input_ready (1200f / 8f interval)
 --       [jitter wait]     tap A until firered_overworld_ready    (2400f / 8f interval)
 --       [jitter wait]     tap B for 2 frames (dismiss any overworld dialog)
---     jitterFrames: if > 0, inserts math.random(0, jitterFrames) idle frames before
---       the title A-press (affecting TM0 and thus gRngValue seed) and before each
---       subsequent tap group. Seed math.random before calling (see initializeWorker).
+--     jitterFrames: exact idle frames inserted before the title A-press (seeds TM0).
+--       Caller randomizes this value; it is used directly. Post-seed stages transition
+--       immediately; Gen 3 RNG only advances on Random() calls, not idle frames.
 --     Call this after emu:reset() to drive the game from the copyright screen back to
 --     the overworld without duplicating the state-machine in each worker.
 
@@ -69,39 +68,27 @@ end
 --- Drive each transition by checkpoint, tolerating swallowed inputs during startup.
 --- Designed to follow emu:reset() (copyright screen is the first thing after reset).
 ---
---- _unused (optional): formerly hourHandFrames for the deterministic 2D PID sweep.
---- Retained in the signature so callers passing a value do not shift jitterFrames.
---- Has no effect; the pre-title jitter below replaces it.
----
---- NOTE: jitter must fire AFTER title_ready, not before. A pre-title wait fires
---- during the BIOS boot phase before FireRed initializes TM0, so it has no effect
---- on the seed. The jitter placed here (after title_ready, before A) shifts TM0
---- randomly at the exact moment FireRed reads it to seed gRngValue.
----
---- jitterFrames (optional): if > 0, inserts math.random(0, jitterFrames) idle frames
---- before the title A-press (randomizing TM0/seed) and before each subsequent tap
---- group. Seed math.random before calling (see initializeWorker).
-function M.appendFireRedMenuSequence(target, _unused, jitterFrames)
+--- jitterFrames (optional): exact number of idle frames to insert before the title
+--- A-press (the one that seeds gRngValue from TM0). Caller is responsible for
+--- randomizing this value; it is used directly, not as a max for a secondary draw.
+--- Post-seed stages transition immediately (Gen 3 RNG only advances on Random() calls).
+function M.appendFireRedMenuSequence(target, jitterFrames)
 	jitterFrames = jitterFrames or 0
 	local function jitter()
 		if jitterFrames > 0 then
-			M.appendAction(target, "wait", "", {}, math.random(0, jitterFrames), 1)
+			M.appendAction(target, "wait", "", {}, jitterFrames, 1)
 		end
 	end
-	-- Wait for title screen without pressing anything. The checkpoint fires once the
-	-- game is ready for input; TM0 is running but gRngValue is not yet seeded.
-	M.appendWaitUntilAction(target, "firered_title_input_ready", 3600)
-	-- Pre-title jitter: random wait after title_ready and before A-press. TM0 has been
-	-- running since game init and advances here. A random wait randomizes TM0 at the
-	-- exact frame FireRed seeds gRngValue, giving different seeds each reset.
+	-- Tap A through logos/copyright until the title screen is ready for the seed press.
+	-- tap_until (not wait_until) is required: the title task data0 needs A input to
+	-- advance to state 3; a silent wait stalls indefinitely.
+	M.appendTapUntilAction(target, "firered_title_input_ready", "A", 3600, 8)
+	-- Jitter randomizes TM0 between title-ready and the actual seed A-press.
 	jitter()
-	-- Single A-press that seeds gRngValue from TM0 and advances to the main menu.
+	-- Single A-press that seeds gRngValue from TM0 and advances toward the main menu.
 	M.appendAction(target, "tap", "A", {}, 2, 1)
-	jitter()
 	M.appendTapUntilAction(target, "firered_main_menu_input_ready", "A", 1200, 8)
-	jitter()
 	M.appendTapUntilAction(target, "firered_overworld_ready", "A", 2400, 8)
-	jitter()
 	M.appendAction(target, "tap", "B", {}, 2, 1)
 end
 

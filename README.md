@@ -109,6 +109,21 @@ The script still has defaults for the common FireRed dev loop, but agents should
 
 In git worktrees, make sure the current worktree environment is synced before relying on `python -m shinydex_agent.cli ...`, otherwise imports may resolve to another checkout.
 
+## RNG seed diversity (`jitter_frames_max`)
+
+For `soft_reset_starter`, jitter is a fixed idle wait inserted between the title screen becoming ready and the A-press that seeds `gRngValue` from the hardware timer (TM0). The value passed to Lua is used directly — there is no secondary randomization.
+
+TM0 advances ~18,752 ticks per frame with a period of 1,024 frames (65,536 / GCD(18,752, 65,536)). This means `jitter_frames_max = 1023` covers the full 1,024-seed orbit; values beyond that repeat seeds already covered. Combined with the `minute_hand_max_frames` sweep (57 deterministic RNG advances), the reachable PID space is:
+
+| `jitter_frames_max` | Avg overhead | Seeds | Seeds × minute-hand | ≥1 shiny in space |
+|---|---|---|---|---|
+| 60 | ~0.5s | 61 | 3,477 | ~35% |
+| 255 | ~2.1s | 256 | 14,592 | ~83% |
+| 511 | ~4.3s | 512 | 29,184 | ~97% |
+| 1,023 | ~8.5s | 1,024 | 58,368 | ~99.9% |
+
+The "≥1 shiny in space" column is the probability that at least one reachable PID is shiny for a given OT/SID (at 1/8,192 rate). A reachable space with no shiny PID means the hunt will never succeed regardless of attempt count. 511 is a practical default: ~97% coverage at ~4 seconds average overhead per attempt.
+
 ## Notes
 
 - Timings assume text speed is set to FAST in game settings
