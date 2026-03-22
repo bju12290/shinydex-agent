@@ -650,8 +650,8 @@ class PlanCliTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertIn("Running:", result.output)
             self.assertIsNotNone(_FakeOrchestrator.captured_config)
-            # config_override for bulbasaur sets target_label
-            self.assertEqual(_FakeOrchestrator.captured_config.method.target_label, "Bulbasaur")
+            # config_override for squirtle (group_default starter) sets target_label
+            self.assertEqual(_FakeOrchestrator.captured_config.method.target_label, "Squirtle")
 
     def test_plan_all_caught_exits_0(self) -> None:
         with TemporaryDirectory() as tmp:
