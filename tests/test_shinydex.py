@@ -51,6 +51,8 @@ def _entry(
     preset_name: str = "gen3/firered_soft_reset",
     config_override: str | None = None,
     location: str | None = None,
+    group_id: str | None = None,
+    group_default: bool = True,
 ) -> ShinydexEntry:
     return ShinydexEntry(
         id=None,
@@ -63,6 +65,8 @@ def _entry(
         preset_name=preset_name,
         config_override=config_override,
         location=location,
+        group_id=group_id,
+        group_default=group_default,
         caught=False,
         caught_run_id=None,
         caught_at=None,
@@ -646,8 +650,8 @@ class PlanCliTests(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertIn("Running:", result.output)
             self.assertIsNotNone(_FakeOrchestrator.captured_config)
-            # config_override for bulbasaur sets target_label
-            self.assertEqual(_FakeOrchestrator.captured_config.method.target_label, "Bulbasaur")
+            # config_override for squirtle (group_default starter) sets target_label
+            self.assertEqual(_FakeOrchestrator.captured_config.method.target_label, "Squirtle")
 
     def test_plan_all_caught_exits_0(self) -> None:
         with TemporaryDirectory() as tmp:

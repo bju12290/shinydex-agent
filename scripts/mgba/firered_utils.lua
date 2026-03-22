@@ -36,6 +36,20 @@ function M.appendAction(target, kind, button, buttons, durationFrames, repeatCou
 	})
 end
 
+--- Append a wait_until action: hold no buttons and wait until `checkpoint` fires,
+--- aborting after `durationFrames` if the checkpoint is never satisfied.
+function M.appendWaitUntilAction(target, checkpoint, durationFrames)
+	table.insert(target, {
+		kind = "wait_until",
+		button = "",
+		buttons = {},
+		checkpoint = checkpoint,
+		tapIntervalFrames = 0,
+		durationFrames = durationFrames,
+		repeatCount = 1,
+	})
+end
+
 --- Append a tap_until action: tap `button` every `tapIntervalFrames` until `checkpoint` fires,
 --- aborting after `durationFrames` if the checkpoint is never satisfied.
 function M.appendTapUntilAction(target, checkpoint, button, durationFrames, tapIntervalFrames)

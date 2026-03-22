@@ -13,10 +13,16 @@ game_id: pokemon_firered_us
 #   priority       — lower = hunted first; edit to reorder your queue
 #   preset_name    — path under presets/ without .yaml extension
 #   location       — named hunt location for future planner use (null for soft resets)
+#   group_id       — exclusive-group identifier; all members share a save-file slot
+#                    (e.g. "starter_kanto"). null = ungrouped (always huntable).
+#   group_default  — true = this is the preferred hunt target within the group.
+#                    exactly one entry per group_id must be true. ungrouped entries
+#                    should be true (they're always eligible).
 #   config_override — optional nested dict merged over the preset (null = no overrides)
 
 entries:
   # --- Starters (soft reset) ---
+  # Exclusive: only one starter can be received per save file.
   - species_id: 1
     pokemon_name: bulbasaur
     hunting_method: soft_reset_starter
@@ -24,6 +30,8 @@ entries:
     priority: 10
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: starter_kanto
+    group_default: false
     config_override:
       method:
         target_label: Bulbasaur
@@ -35,6 +43,8 @@ entries:
     priority: 11
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: starter_kanto
+    group_default: false
     config_override:
       method:
         target_label: Charmander
@@ -46,11 +56,14 @@ entries:
     priority: 12
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: starter_kanto
+    group_default: true
     config_override:
       method:
         target_label: Squirtle
 
   # --- Static gifts (soft reset) ---
+  # Exclusive: Fighting Dojo — pick Hitmonlee OR Hitmonchan.
   - species_id: 106
     pokemon_name: hitmonlee
     hunting_method: soft_reset_starter
@@ -58,6 +71,8 @@ entries:
     priority: 20
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: hitmon_fc
+    group_default: true
     config_override:
       method:
         target_label: Hitmonlee
@@ -69,17 +84,36 @@ entries:
     priority: 21
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: hitmon_fc
+    group_default: false
     config_override:
       method:
         target_label: Hitmonchan
 
-  - species_id: 138
-    pokemon_name: omanyte
+  # Separate gift: Karate Master gives Tyrogue (evolves into Hitmontop).
+  - species_id: 237
+    pokemon_name: hitmontop
     hunting_method: soft_reset_starter
     encounter_rate: 0.0
     priority: 22
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: null
+    group_default: true
+    config_override:
+      method:
+        target_label: Tyrogue
+
+  # Exclusive: Cinnabar Island — pick Omanyte (Dome Fossil) OR Kabuto (Helix Fossil).
+  - species_id: 138
+    pokemon_name: omanyte
+    hunting_method: soft_reset_starter
+    encounter_rate: 0.0
+    priority: 23
+    preset_name: gen3/firered_soft_reset
+    location: null
+    group_id: fossil_kanto
+    group_default: true
     config_override:
       method:
         target_label: Omanyte
@@ -88,9 +122,11 @@ entries:
     pokemon_name: kabuto
     hunting_method: soft_reset_starter
     encounter_rate: 0.0
-    priority: 23
+    priority: 24
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: fossil_kanto
+    group_default: false
     config_override:
       method:
         target_label: Kabuto
@@ -102,6 +138,8 @@ entries:
     priority: 30
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: null
+    group_default: true
     config_override:
       method:
         target_label: Articuno
@@ -113,6 +151,8 @@ entries:
     priority: 31
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: null
+    group_default: true
     config_override:
       method:
         target_label: Zapdos
@@ -124,6 +164,8 @@ entries:
     priority: 32
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: null
+    group_default: true
     config_override:
       method:
         target_label: Moltres
@@ -135,6 +177,8 @@ entries:
     priority: 33
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: null
+    group_default: true
     config_override:
       method:
         target_label: Mewtwo
@@ -146,6 +190,8 @@ entries:
     priority: 34
     preset_name: gen3/firered_soft_reset
     location: null
+    group_id: null
+    group_default: true
     config_override:
       method:
         target_label: Beldum
@@ -160,6 +206,8 @@ entries:
     priority: 100
     preset_name: gen3/firered_random_encounter
     location: route_1
+    group_id: null
+    group_default: true
     config_override: null
 
   - species_id: 19
@@ -169,6 +217,8 @@ entries:
     priority: 101
     preset_name: gen3/firered_random_encounter
     location: route_1
+    group_id: null
+    group_default: true
     config_override: null
 
   - species_id: 41
@@ -178,6 +228,8 @@ entries:
     priority: 102
     preset_name: gen3/firered_random_encounter
     location: mt_moon_1f
+    group_id: null
+    group_default: true
     config_override: null
 
   - species_id: 23
@@ -187,4 +239,6 @@ entries:
     priority: 103
     preset_name: gen3/firered_random_encounter
     location: route_4
+    group_id: null
+    group_default: true
     config_override: null
