@@ -39,6 +39,8 @@ class ShinydexEntry:
     preset_name: str
     config_override: str | None  # JSON blob or None
     location: str | None  # named hunt location, e.g. "route_1" — for future planner use
+    group_id: str | None  # exclusive-group identifier (e.g. "starter_kanto"); None = ungrouped
+    group_default: bool   # True = this is the preferred hunt target within the group (or ungrouped)
     caught: bool
     caught_run_id: str | None
     caught_at: str | None

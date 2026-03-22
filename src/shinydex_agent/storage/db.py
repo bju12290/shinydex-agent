@@ -91,6 +91,8 @@ def initialize_db(path: Path) -> None:
                 preset_name TEXT NOT NULL,
                 config_override TEXT,
                 location TEXT,
+                group_id TEXT,
+                group_default INTEGER NOT NULL DEFAULT 1,
                 caught INTEGER NOT NULL DEFAULT 0,
                 caught_run_id TEXT REFERENCES runs(run_id),
                 caught_at TEXT,
@@ -98,6 +100,8 @@ def initialize_db(path: Path) -> None:
             )
             """
         )
+        _ensure_column(connection, "shinydex", "group_id", "TEXT")
+        _ensure_column(connection, "shinydex", "group_default", "INTEGER NOT NULL DEFAULT 1")
         connection.commit()
     finally:
         connection.close()
@@ -430,6 +434,8 @@ def _row_to_shinydex_entry(row: sqlite3.Row) -> ShinydexEntry:
         preset_name=row["preset_name"],
         config_override=row["config_override"],
         location=row["location"],
+        group_id=row["group_id"],
+        group_default=bool(row["group_default"]),
         caught=bool(row["caught"]),
         caught_run_id=row["caught_run_id"],
         caught_at=row["caught_at"],
@@ -452,8 +458,8 @@ def seed_shinydex(path: Path, entries: list[ShinydexEntry]) -> None:
                 INSERT OR IGNORE INTO shinydex (
                     game_id, species_id, pokemon_name, hunting_method,
                     encounter_rate, priority, preset_name, config_override,
-                    location, caught, caught_run_id, caught_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL)
+                    location, group_id, group_default, caught, caught_run_id, caught_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL)
                 """,
                 (
                     entry.game_id,
@@ -465,6 +471,8 @@ def seed_shinydex(path: Path, entries: list[ShinydexEntry]) -> None:
                     entry.preset_name,
                     entry.config_override,
                     entry.location,
+                    entry.group_id,
+                    int(entry.group_default),
                 ),
             )
             # Update mutable fields for uncaught rows (allows re-seeding with revised config).
@@ -472,7 +480,8 @@ def seed_shinydex(path: Path, entries: list[ShinydexEntry]) -> None:
                 """
                 UPDATE shinydex
                 SET pokemon_name = ?, hunting_method = ?, encounter_rate = ?,
-                    priority = ?, preset_name = ?, config_override = ?, location = ?
+                    priority = ?, preset_name = ?, config_override = ?, location = ?,
+                    group_id = ?, group_default = ?
                 WHERE game_id = ? AND species_id = ? AND caught = 0
                 """,
                 (
@@ -483,6 +492,8 @@ def seed_shinydex(path: Path, entries: list[ShinydexEntry]) -> None:
                     entry.preset_name,
                     entry.config_override,
                     entry.location,
+                    entry.group_id,
+                    int(entry.group_default),
                     entry.game_id,
                     entry.species_id,
                 ),
@@ -518,7 +529,11 @@ def mark_caught(
 
 
 def get_next_target(path: Path, game_id: str) -> ShinydexEntry | None:
-    """Return the highest-priority uncaught species for the given game, or None."""
+    """Return the highest-priority uncaught species for the given game, or None.
+
+    Group-aware: skips non-default group members and skips all members of a group
+    once any member of that group has been caught.
+    """
     if not path.exists():
         return None
     initialize_db(path)
@@ -528,10 +543,18 @@ def get_next_target(path: Path, game_id: str) -> ShinydexEntry | None:
             """
             SELECT * FROM shinydex
             WHERE game_id = ? AND caught = 0
+              AND group_default = 1
+              AND (
+                group_id IS NULL
+                OR group_id NOT IN (
+                  SELECT group_id FROM shinydex
+                  WHERE game_id = ? AND group_id IS NOT NULL AND caught = 1
+                )
+              )
             ORDER BY priority ASC, encounter_rate DESC
             LIMIT 1
             """,
-            (game_id,),
+            (game_id, game_id),
         ).fetchone()
         return _row_to_shinydex_entry(row) if row else None
     finally:

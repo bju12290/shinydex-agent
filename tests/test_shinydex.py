@@ -51,6 +51,8 @@ def _entry(
     preset_name: str = "gen3/firered_soft_reset",
     config_override: str | None = None,
     location: str | None = None,
+    group_id: str | None = None,
+    group_default: bool = True,
 ) -> ShinydexEntry:
     return ShinydexEntry(
         id=None,
@@ -63,6 +65,8 @@ def _entry(
         preset_name=preset_name,
         config_override=config_override,
         location=location,
+        group_id=group_id,
+        group_default=group_default,
         caught=False,
         caught_run_id=None,
         caught_at=None,

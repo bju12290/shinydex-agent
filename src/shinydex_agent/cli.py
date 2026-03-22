@@ -973,11 +973,39 @@ def init_dex(
                 preset_name=e["preset_name"],
                 config_override=json.dumps(override) if override else None,
                 location=e.get("location") or None,
+                group_id=e.get("group_id") or None,
+                group_default=bool(e.get("group_default", True)),
                 caught=False,
                 caught_run_id=None,
                 caught_at=None,
             )
         )
+
+    # Validate exclusive groups: each group_id must have exactly one group_default=True entry.
+    from collections import defaultdict
+    group_defaults: dict[str, list[str]] = defaultdict(lambda: [])
+    for entry in entries:
+        if entry.group_id is not None:
+            if entry.group_default:
+                group_defaults[entry.group_id].append(entry.pokemon_name)
+    for gid, defaults in group_defaults.items():
+        if len(defaults) != 1:
+            typer.echo(
+                f"Config error: group '{gid}' must have exactly one group_default: true "
+                f"(found {len(defaults)}: {defaults})",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+    # Also flag groups with members but no default.
+    all_group_ids = {e.group_id for e in entries if e.group_id is not None}
+    for gid in all_group_ids:
+        if gid not in group_defaults:
+            members = [e.pokemon_name for e in entries if e.group_id == gid]
+            typer.echo(
+                f"Config error: group '{gid}' has no group_default: true entry (members: {members})",
+                err=True,
+            )
+            raise typer.Exit(code=1)
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
     seed_shinydex(db_path, entries)
