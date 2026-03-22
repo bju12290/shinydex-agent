@@ -770,6 +770,7 @@ local function initializeWorker(payload)
 		stageCheckpoint = nil,
 		stageTapIntervalFrames = 0,
 		stageNextTapFrame = 0,
+		initialPartyCount = 0,
 		partyStartFrame = 0,
 		nextPartyTapFrame = 0,
 		lastPartyLogFrame = nil,
@@ -858,11 +859,15 @@ local function startNextAction()
 			worker.stage = "post_turn_check"
 			worker.stageCorrectionFramesTotal = 0
 		elseif worker.autoAdvanceUntilParty then
+			local profile = PROFILES[worker.gameId]
+			local initialCount = profile and emu:read8(profile.partyCountAddress) or 0
 			debugLog(
 				"frame=" .. tostring(emu:currentFrame()) ..
-				" entering party_wait timeout=" .. tostring(worker.partyReadyTimeoutFrames) ..
+				" entering party_wait initialPartyCount=" .. tostring(initialCount) ..
+				" timeout=" .. tostring(worker.partyReadyTimeoutFrames) ..
 				" tap_interval=" .. tostring(worker.partyReadyTapIntervalFrames)
 			)
+			worker.initialPartyCount = initialCount
 			worker.stage = "party_wait"
 			worker.partyStartFrame = emu:currentFrame()
 			worker.nextPartyTapFrame = worker.partyStartFrame
@@ -1134,11 +1139,15 @@ local function processWorkerFrame()
 			emu:setKeys(0)
 			debugLog("frame=" .. tostring(emu:currentFrame()) .. " post_turn_face_up: done")
 			if worker.autoAdvanceUntilParty then
+				local profile = PROFILES[worker.gameId]
+				local initialCount = profile and emu:read8(profile.partyCountAddress) or 0
 				debugLog(
 					"frame=" .. tostring(emu:currentFrame()) ..
-					" entering party_wait timeout=" .. tostring(worker.partyReadyTimeoutFrames) ..
+					" entering party_wait initialPartyCount=" .. tostring(initialCount) ..
+					" timeout=" .. tostring(worker.partyReadyTimeoutFrames) ..
 					" tap_interval=" .. tostring(worker.partyReadyTapIntervalFrames)
 				)
+				worker.initialPartyCount = initialCount
 				worker.stage = "party_wait"
 				worker.partyStartFrame = emu:currentFrame()
 				worker.nextPartyTapFrame = worker.partyStartFrame
@@ -1174,13 +1183,15 @@ local function processWorkerFrame()
 			return
 		end
 		local partyCount = emu:read8(profile.partyCountAddress)
-		if partyCount >= worker.partySlot then
+		if partyCount > worker.initialPartyCount then
+			local newSlot = worker.initialPartyCount + 1
 			debugLog(
 				"frame=" .. tostring(emu:currentFrame()) ..
 				" party ready count=" .. tostring(partyCount) ..
-				" slot=" .. tostring(worker.partySlot)
+				" initialPartyCount=" .. tostring(worker.initialPartyCount) ..
+				" reading slot=" .. tostring(newSlot)
 			)
-			local observed = readPartyPokemon(worker.gameId, worker.partySlot)
+			local observed = readPartyPokemon(worker.gameId, newSlot)
 			completeWorker(observed, worker.jitterFrames)
 			return
 		end
@@ -1196,7 +1207,7 @@ local function processWorkerFrame()
 		end
 		if currentFrame - worker.partyStartFrame >= worker.partyReadyTimeoutFrames then
 			failWorker(
-				"Party slot " .. worker.partySlot .. " was not populated within " ..
+				"Party did not grow beyond " .. worker.initialPartyCount .. " within " ..
 				worker.partyReadyTimeoutFrames .. " frames."
 			)
 			return
