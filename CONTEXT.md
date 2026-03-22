@@ -14,32 +14,63 @@
 
 Ordered by dependency. Each item unblocks the next.
 
-### 1+. Game progression agent *(Milestone 5 — major scope expansion)*
-To hunt from a fresh save or reach late-game targets, the agent needs to actually play the
-game. This is a fundamentally different problem from hunting and represents roughly as much
-work as steps 1–5 combined.
+### 1. M5-A: Game State Reader *(The Brain)*
 
-**What it requires:**
+Read all relevant game memory into a structured, LLM-ready format. No LLM dependency —
+pure memory reads surfaced as Python dataclasses.
 
-- **Battle controls**: expose move selection, Pokemon switching, and item use in-battle as
-  Lua-callable primitives (currently only flee and catch are planned)
-- **Overworld navigation**: walk to arbitrary map coordinates or named locations; interact
-  with NPCs; handle doors, transitions, and scripted events
-- **Battle strategy**: choose moves, manage PP, handle type matchups, switch when outmatched.
-  Rule-based logic can cover early-game; Gym Leaders likely need LLM judgment due to their
-  variety and the situational nature of move selection
-- **Story/progress tracking**: know which badges, key items, and script flags are set so the
-  planner knows what areas and targets are currently accessible
-- **Resource management**: money, ball supply, healing items — buy and restock as needed
+**Covers:**
+- Party state: species, HP, PP, status, level per slot
+- Inventory: all pockets and quantities
+- Battle state: active Pokemon (both sides), available moves, turn context
+- World state: current map/location, player position
+- Story flags: badges, key items, script flags (what areas/targets are currently accessible)
 
-**LLM role here**: the LLM is not optional at this layer. Move selection against Gym Leaders
-requires game knowledge and situational judgment that rule-based logic cannot generalize well.
-The LLM would receive a structured battle state (active Pokemon, moves + PP, enemy species/
-moves if known, items available) and return an action. All irreversible actions (save, release,
-overwrite) remain gated behind explicit confirmation policy.
+**Output:** a structured Python dataclass + serializable dict. Used as input to M5-C.
 
-**Prerequisite:** steps 1–5 complete; battle/navigation control primitives designed first
-before any LLM wiring, so the tool surface is stable before the agent layer is added.
+**Transport decision:** game state reads are Lua-side. A `READ_STATE` command (or equivalent)
+is added to the relevant Lua worker, which returns a JSON blob over the existing TCP socket.
+Memory address knowledge stays co-located with other Lua/game logic. Python parses the
+response into dataclasses. Do not add parallel memory reads via mGBA-http.
+
+**Start with party state** — `gPlayerParty` layout already known from random encounter work,
+most groundwork exists, unblocks M5-B heal maintenance sequences, and battle state
+(active Pokemon) is derived from it.
+
+---
+
+### 2. M5-B: Control Primitives *(Arms & Legs)*
+
+All Lua-side actions the agent can invoke. Depends on nothing from M5-A.
+
+**Atomic primitives:**
+- Battle menu: select move, switch Pokemon, use item in battle
+- Overworld: walk to coordinates, enter/exit buildings, handle map transitions
+- Menu/bag: open bag, select specific item, use item from overworld
+- NPC interaction: talk, respond to prompts, handle scripted events
+
+**Composite maintenance sequences (rule-based, no LLM):**
+- Navigate to Pokecenter + heal
+- Navigate to shop + buy items
+
+**Architecture note:** these are Lua-owned per the existing invariant. Python dispatches
+commands; Lua owns the frame-level execution.
+
+---
+
+### 3. M5-C: Agent Decision Loop *(The Wire)*
+
+Wires M5-A + M5-B together through an LLM. Built last — tool surface must be stable first.
+
+**Covers:**
+- Define LLM tool surface: callable actions and their schemas
+- Plan → act → verify → recover loop
+- LLM receives serialized game state (M5-A), returns action, dispatched to M5-B primitives
+- Permissioned irreversible actions (save, release, overwrite)
+
+**LLM role:** not optional at this layer. Move selection against Gym Leaders requires
+situational judgment that rule-based logic cannot generalize. All irreversible actions
+remain gated behind explicit confirmation policy.
 
 ---
 
@@ -96,6 +127,21 @@ before any LLM wiring, so the tool surface is stable before the agent layer is a
 - Cheat-modified saves can corrupt bag pocket memory (encrypted qty XOR with inflated raw values).
   The catch sequence may misbehave on saves with cheated items. Document in agent.yaml comment.
 
+
+## 2026-03-22 (shinydex planner — Milestone 4 complete)
+
+**Status:** Milestone 4 done. Shinydex tracking, planner, and plan --run loop all implemented and tested.
+
+**Just finished:**
+- `data/obtainable/pokemon_firered_us.yaml`: Full FireRed obtainable seed file. Entries have `species_id`, `pokemon_name`, `hunting_method`, `encounter_rate`, `priority`, `preset_name`, `config_override` (JSON), `group_id`, `group_default`. Exclusive groups: `starter_kanto` (Squirtle default), `hitmon_fc` (Hitmonlee default), `fossil_kanto` (Omanyte default).
+- `storage/models.py`: `ShinydexEntry` dataclass with all planning fields including `group_id`, `group_default`, `caught`, `caught_run_id`, `caught_at`.
+- `storage/db.py`: `seed_shinydex`, `mark_caught`, `get_next_target` (group-aware, priority-ordered), `list_dex`, `get_dex_stats`.
+- `config/merge.py`: `merge_config_override()` — merges per-species JSON override into a base config at plan time.
+- `core/orchestrator.py`: Calls `mark_caught` automatically after a shiny is secured. `soft_reset_starter` defaults `caught=True`; `random_encounter` respects the catch sequence result.
+- `cli.py`: Three new commands — `init-dex`, `dex-status`, `plan` (with `--run`, `--no-restart`, `--json`).
+- `tests/test_shinydex.py`: 677 lines covering storage, config merge, orchestrator hook, and all three CLI commands.
+
+---
 
 ## 2026-03-11 (shiny catch sequence — Milestone 3 complete)
 

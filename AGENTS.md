@@ -67,6 +67,9 @@ Do not reintroduce the removed Python attempt executor.
 - Python talks to mGBA-http for emulator orchestration.
 - Python talks to the Lua worker over a separate local socket for attempt execution.
 - The Lua worker protocol is a custom local socket protocol, not HTTP.
+- Game state reads (M5-A) are Lua-side: a `READ_STATE` command returns a JSON blob over the
+  existing TCP socket. Memory address knowledge stays co-located with other Lua/game logic.
+  Do not add parallel memory reads via mGBA-http.
 
 ### Timing architecture for repeatable sequences
 
@@ -220,7 +223,38 @@ Important commands:
 - `shinydex report`
 - `shinydex stop`
 - `shinydex stats`
+- `shinydex status`
+- `shinydex compare`
 - `shinydex dev-restart`
+
+Shinydex planner commands:
+- `shinydex init-dex` — seeds the shinydex table from `data/obtainable/<game_id>.yaml`; idempotent, preserves caught status
+- `shinydex dex-status` — shows caught/total counts and next recommended target; `--json` for machine output
+- `shinydex plan` — picks the next uncaught target (group-aware, priority-ordered) and shows the suggested run command; `--run` executes the hunt immediately; `--no-restart` skips mGBA restart
+
+### Shinydex planning system
+
+The planner owns Milestone 4: tracking which shinies have been caught per game and selecting the next hunt target.
+
+Key files:
+- [data/obtainable/pokemon_firered_us.yaml](/c:/Users/Brian/Documents/shinydex-agent/data/obtainable/pokemon_firered_us.yaml) — seed data: per-species `preset_name`, `config_override` (JSON), `priority`, `encounter_rate`, `group_id`, `group_default`
+- [src/shinydex_agent/storage/db.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/storage/db.py) — `seed_shinydex`, `mark_caught`, `get_next_target`, `list_dex`, `get_dex_stats`
+- [src/shinydex_agent/storage/models.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/storage/models.py) — `ShinydexEntry` dataclass
+- [src/shinydex_agent/config/merge.py](/c:/Users/Brian/Documents/shinydex-agent/src/shinydex_agent/config/merge.py) — `merge_config_override()` for per-species config patching
+
+**Group planning logic:** Some targets are mutually exclusive (starters, fossils, dojo choice). Each such group uses `group_id` + `group_default`. `get_next_target` only returns the `group_default=true` member and skips the entire group once any member is caught.
+
+**`plan --run` execution flow:**
+1. `get_next_target(db, game_id)` → `ShinydexEntry`
+2. Load preset YAML from `entry.preset_name`
+3. Merge `entry.config_override` JSON into preset config
+4. Restart mGBA (unless `--no-restart`)
+5. `Orchestrator(config=merged).run()`
+6. On shiny found + caught: `mark_caught(db, game_id, species_id, ...)`
+
+**Orchestrator caught-hook:** After a shiny run, `orchestrator.py` calls `mark_caught` automatically. `soft_reset_starter` results default to `caught=True`; `random_encounter` respects the `caught` field from the catch sequence result.
+
+**Tests:** `tests/test_shinydex.py` (storage, config merge, orchestrator hook, CLI — init-dex, dex-status, plan, plan --run).
 
 ### Windows dev helper
 

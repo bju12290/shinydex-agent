@@ -16,7 +16,6 @@ This design doc intentionally mirrors the structure of the CUDA agent design doc
 
 ## 2. Non-goals (for early versions)
 
-- Not a general “play Pokémon” agent.
 - Not a full shinydex planner across multiple games in early milestones.
 - Not online services, cloud inference, or remote distributed hunting (early).
 - Not any form of cheating beyond normal emulator capabilities (e.g., do not alter RNG or patch shiny odds).
@@ -324,7 +323,7 @@ Outputs:
 
 ## 14. Implementation roadmap
 
-### Milestone 1 - Baseline hunter (MVP-1)
+### Milestone 1 - Baseline hunter (MVP-1) ✓ COMPLETE
 
 - Emulator adapter (launch/attach, input, savestate load, frame capture)
 - One method runner: `soft_reset_starter` **or** one simple `random_encounter_loop`
@@ -332,24 +331,70 @@ Outputs:
 - Artifact storage
 - Markdown + JSON report
 
-### Milestone 2 - Run history and stability
+### Milestone 2 - Run history and stability ✓ COMPLETE
 
 - SQLite run index
 - Robust stuck detection + recovery
 - Live status output (attempt counters, last known state)
 
-### Milestone 3 - Multi-method support
+### Milestone 3 - Multi-method support ✓ COMPLETE
 
-- Add 2–3 method runners (random encounters, egg hatch loop, soft reset legendary)
-- Add inventory/party “maintenance” helpers (heal/buy balls) for supported scenarios
+- `soft_reset_starter` and `random_encounter` method runners
+- Flee-and-continue loop (no loadstate-per-attempt) with checkpoint-driven battle timing
+- Shiny catch sequence with bag navigation and Gen 3 ball inventory reads
+- Party maintenance helpers (catch, flee, recovery)
 
-### Milestone 4 - Shinydex tracking + planner
+### Milestone 4 - Shinydex tracking + planner ✓ COMPLETE
 
-- Track captured shinies (obtainable set per ROM/version)
-- Optional planner loop (rule-based first; LLM as an optional layer)
-- Permissioned irreversible actions
+- `data/obtainable/pokemon_firered_us.yaml` — obtainable set with priorities, presets, overrides
+- `shinydex init-dex` — seeds shinydex table; idempotent, preserves caught status
+- `shinydex dex-status` — caught/total/remaining counts + next target
+- `shinydex plan` — group-aware, priority-ordered target selection; `--run` executes hunt immediately
+- Orchestrator automatically calls `mark_caught` after a shiny is secured
+- Exclusive group support (`group_id` / `group_default`) for starters, fossils, dojo choices
+- Per-species `config_override` JSON merged at plan time via `merge_config_override()`
 
-### Milestone 5 - Multi-game / multi-emulator portability
+### Milestone 5 - Game progression agent (AI layer)
+
+Broken into three sequential sub-milestones. M5-B depends on M5-A; M5-C depends on both.
+
+#### M5-A: Game State Reader (The Brain)
+
+All memory reads needed to describe current game state in a structured, LLM-ready format:
+
+- Party state — species, HP, PP, status, level per slot
+- Inventory — all pockets and quantities
+- Battle state — active Pokemon (both sides), available moves, turn context
+- World state — current map/location, player position
+- Story flags — badges earned, key items obtained, script flags (what areas/targets are accessible)
+
+Output: a structured Python dataclass / serializable dict. No LLM dependency — pure memory reads.
+
+Transport: reads are Lua-side. A `READ_STATE` command is added to the Lua worker and returns
+a JSON blob over the existing TCP socket. Memory address knowledge stays co-located with other
+game logic. Python parses the response into dataclasses. Do not add parallel memory reads via
+mGBA-http.
+
+#### M5-B: Control Primitives (Arms & Legs)
+
+All Lua-side actions the agent can invoke, plus composite maintenance sequences built from them:
+
+- Battle menu: select move, switch Pokemon, use item in battle
+- Overworld: walk to coordinates, enter/exit buildings, handle map transitions
+- Menu/bag: open bag, select specific item, use item from overworld
+- NPC interaction: talk, respond to prompts, handle scripted events
+- Maintenance sequences (rule-based, no LLM): navigate to Pokecenter + heal; navigate to shop + buy items
+
+#### M5-C: Agent Decision Loop
+
+Wires Brain → LLM → Arms. Built last — the tool surface must be stable before LLM wiring is added:
+
+- Define the LLM tool surface: callable actions and their schemas
+- Plan → act → verify → recover loop
+- LLM receives serialized game state (M5-A), returns an action, dispatched to M5-B
+- Permissioned irreversible actions (save, release, overwrite)
+
+### Milestone 6 - Multi-game / multi-emulator portability
 
 - Additional emulator adapters
 - Additional game adapters (other generations)
